@@ -525,10 +525,7 @@
     }
 
     function appendFlowActions(message, content, messageMeta) {
-        let flowNodes = LLMPlugin.Importer.extractFlowNodes(content);
-        let carriesFlow = (flowNodes && flowNodes.length > 0) ||
-            LLMPlugin.Importer.hasFlowDirectives(content);
-        if (!carriesFlow) return;
+        if (!LLMPlugin.Importer.replyCarriesFlow(content, metaOf(messageMeta))) return;
 
         let flowActions = Common.cloneTemplate('llm-plugin-flow-actions-template');
         let importBtn = flowActions.querySelector('.import-btn');

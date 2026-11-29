@@ -2718,6 +2718,29 @@
     window.LLMPlugin = window.LLMPlugin || {};
     window.LLMPlugin.Importer = Importer;
     Importer.extractFlowNodes = extractFlowNodes;
+    // Whether a reply proposes a change to apply. An edit to an existing node
+    // may name it by alias alone, without `type` (the schema is a delta), and
+    // only the flows the reply was asked about can supply that type. Without
+    // them such an edit read as "no flow", so no Import button was made and
+    // Agent mode silently applied nothing.
+    Importer.replyCarriesFlow = function(messageContent, meta) {
+        meta = meta || {};
+        let currentFlow = null;
+        try {
+            let ids = (Array.isArray(meta.targetFlowIds) ? meta.targetFlowIds : []).filter(function(id) {
+                return typeof id === 'string' && id && RED.nodes.workspace(id);
+            });
+            if (ids.length > 0) {
+                currentFlow = LLMPlugin.UI.getFlowsByIds(ids, { includeCanvasExtras: true });
+            } else {
+                let home = (typeof meta.homeWorkspaceId === 'string' && RED.nodes.workspace(meta.homeWorkspaceId))
+                    ? meta.homeWorkspaceId : null;
+                currentFlow = safeGetCurrentFlow(home);
+            }
+        } catch (e) { currentFlow = null; }
+        let nodes = extractFlowNodes(messageContent, currentFlow ? { currentFlow: currentFlow } : undefined);
+        return (Array.isArray(nodes) && nodes.length > 0) || Importer.hasFlowDirectives(messageContent);
+    };
     Importer.hasFlowDirectives = function(messageContent) {
         let directives = extractFlowDirectives(messageContent);
         let hints = extractConnectionHints(messageContent);
