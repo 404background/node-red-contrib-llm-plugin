@@ -386,6 +386,38 @@
         return result;
     }
 
+    // { up: {routingId: [nodes feeding it]}, down: {routingId: [nodes it leads to]} },
+    // both followed through further routing.
+    function routingEnds(nodes) {
+        let byId = {}, feeders = {};
+        (nodes || []).forEach(function(n) { if (n && n.id) byId[n.id] = n; });
+        function outs(n) {
+            let out = [];
+            (Array.isArray(n.wires) ? n.wires : []).forEach(function(p) { out = out.concat(Array.isArray(p) ? p : []); });
+            if (n.type === 'link out' && Array.isArray(n.links)) out = out.concat(n.links);
+            return out;
+        }
+        (nodes || []).forEach(function(n) {
+            if (n && n.id) outs(n).forEach(function(to) { (feeders[to] = feeders[to] || []).push(n.id); });
+        });
+        function walk(id, next, seen, out) {
+            next(id).forEach(function(o) {
+                let n = byId[o];
+                if (!n || seen[o]) return;
+                seen[o] = true;
+                if (isRouting(n)) walk(o, next, seen, out); else out.push(n);
+            });
+            return out;
+        }
+        let up = {}, down = {};
+        (nodes || []).forEach(function(r) {
+            if (!isRouting(r)) return;
+            down[r.id] = walk(r.id, function(id) { return outs(byId[id]); }, {}, []);
+            up[r.id] = walk(r.id, function(id) { return feeders[id] || []; }, {}, []);
+        });
+        return { up: up, down: down };
+    }
+
     // The routing that follows a moving set: every unboxed routing node whose
     // anchors all move with it.
     function routingAlong(unit, routing, byId) {
@@ -962,10 +994,29 @@
             let cidN = compOf[id];
             if (cidN !== undefined) componentsNeedingReflow[cidN] = true;
         });
+        // The reflow stays out of boxes the insertion did not touch: a node in
+        // another box keeps its place (its box moves whole, Step 3.5b), and
+        // routing is put back by what it serves afterwards. Laying either out
+        // with the chain gave it a row of its own and pushed the new branch
+        // one row further down. See docs/{en,jp}/layout.md — Insertion.
+        let reflowBoxes = {};
+        newlyPlaced.forEach(function(n) { reflowBoxes[n.g || ''] = true; });
+        (Array.isArray(opts.reflowIds) ? opts.reflowIds : []).forEach(function(id) {
+            if (byId[id]) reflowBoxes[byId[id].g || ''] = true;
+        });
+        let reflowRouting = routingEnds(canvasNodes);
         let reflowedComponents = {};
         Object.keys(componentsNeedingReflow).forEach(function(cidStr) {
             let cid = Number(cidStr);
-            let compNodes = canvasNodes.filter(function(n) { return compOf[n.id] === cid; });
+            let inReflow = function(n) { return !n.g || !!reflowBoxes[n.g]; };
+            let compNodes = canvasNodes.filter(function(n) {
+                if (compOf[n.id] !== cid || !inReflow(n)) return false;
+                // Routing stays in while the chain runs through it, laid out
+                // on both sides, so that chain keeps its columns.
+                return !isRouting(n) ||
+                    ((reflowRouting.down[n.id] || []).some(inReflow) &&
+                     (reflowRouting.up[n.id] || []).some(inReflow));
+            });
             if (compNodes.length < 2) return;
             reflowComponentInPlace(compNodes, opts);
             reflowedComponents[cid] = true;
@@ -1524,6 +1575,18 @@
             return e;
         }
 
+        // An unboxed junction inside a box it serves nothing in, with all it
+        // serves below that box: it followed its target down by the same
+        // offset while the box above grew over that spot.
+        function sunkInBox(j, box) {
+            let served = routing[j.id];
+            if (!served || !served.length || j.g) return false;
+            let rj = rect(j), rb = rect(box);
+            let cx = (rj.left + rj.right) / 2, cy = (rj.top + rj.bottom) / 2;
+            if (!(cx > rb.left && cx < rb.right && cy > rb.top && cy < rb.bottom)) return false;
+            return served.every(function(sv) { return sv.g !== box.id && rect(sv).top >= rb.bottom; });
+        }
+
         function findCollision() {
             let levels = {};
             all.forEach(function(n) {
@@ -1548,7 +1611,13 @@
                         let junction = a.type === 'junction' || b.type === 'junction';
                         // A wire routed through a junction along a box edge
                         // is ordinary; only something ON a junction hides it.
-                        if (junction && boxed) continue;
+                        // But a junction that serves something below a box
+                        // and has ended up inside it reads as part of that box.
+                        if (junction && boxed) {
+                            let jn = a.type === 'junction' ? a : b, box = jn === a ? b : a;
+                            if (sunkInBox(jn, box)) return { a: a, b: b, boxed: true, sunk: true };
+                            continue;
+                        }
                         if (a.type === 'junction' && b.type === 'junction') continue;
                         let ra = list[i].r, rb = list[j].r;
                         let clear = boxed ? boxClear(a, b) : 0;
@@ -1627,7 +1696,15 @@
                 : (a.type === 'comment' || b.type === 'comment') ? 0 : spacingY;
             let mover, delta;
             let oa = ownerOf(a), ob = ownerOf(b);
-            if (a.type === 'junction' || b.type === 'junction') {
+            if (hit.sunk) {
+                // What the junction serves goes down, junction and all, so it
+                // keeps its place beside its target and clears the box.
+                let j = a.type === 'junction' ? a : b;
+                let box = j === a ? b : a;
+                mover = rigidUnit(routing[j.id][0]);
+                if (mover.indexOf(j) === -1) mover.push(j);
+                delta = rect(box).bottom + gap - rect(j).top;
+            } else if (a.type === 'junction' || b.type === 'junction') {
                 // A junction does not move; what landed on it steps off below.
                 let j = a.type === 'junction' ? a : b;
                 let other = j === a ? b : a;

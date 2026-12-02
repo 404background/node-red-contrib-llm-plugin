@@ -425,6 +425,77 @@ async function scenarioACrossTabConnectionIsCutWhenBothTabsAreInContext() {
     'with one of the tabs out of the context, nothing is shown and nothing is cut');
 }
 
+async function scenarioABranchAddedInOneBoxStaysInIt() {
+  console.log('\nScenario 11: a branch added in one box is laid out in that box alone');
+  // Box A's inject feeds its own debug and, through a junction in the gap,
+  // the debug in box B below. A branch added from the inject goes one row
+  // down in A: B's debug is no row of A's, and the junction is no node.
+  const base = (through) => {
+    const inj = { id: 'i', type: 'inject', z: 'tab1', name: 'tick', x: 170, y: 120, g: 'gA', wires: [['d1']] };
+    const nodes = [inj,
+      { id: 'd1', type: 'debug', z: 'tab1', name: 'log', x: 350, y: 120, g: 'gA', wires: [] },
+      { id: 'd2', type: 'debug', z: 'tab1', name: 'notify', x: 330, y: 240, g: 'gB', wires: [] }];
+    const junctions = [];
+    if (through === 'junction') {
+      inj.wires[0].push('j1');
+      junctions.push({ id: 'j1', type: 'junction', z: 'tab1', x: 240, y: 190, wires: [['d2']] });
+    } else if (through === 'wire') inj.wires[0].push('d2');
+    const groups = [
+      { id: 'gA', type: 'group', z: 'tab1', name: 'A', nodes: ['i', 'd1'], x: 85, y: 80, w: 340, h: 80 },
+      { id: 'gB', type: 'group', z: 'tab1', name: 'B', nodes: ['d2'], x: 245, y: 200, w: 170, h: 80 }];
+    return { nodes, junctions, groups };
+  };
+  const msg = fence({
+    nodes: { function_save: { type: 'function', name: 'shape for the file', props: { func: 'return msg;' } },
+             file_save: { type: 'file', name: 'save' } },
+    connections: [{ from: 'inject_tick', to: 'function_save' }, { from: 'function_save', to: 'file_save' }],
+  });
+  const rows = {};
+  for (const through of ['none', 'wire', 'junction']) {
+    const f = base(through);
+    const { res, imported, byId } = await runImport(f.nodes, f.junctions, f.groups, msg);
+    const fn = imported.find((n) => n.name === 'shape for the file');
+    rows[through] = res && res.ok && fn ? fn.y - byId['i'].y : null;
+    if (through === 'junction') {
+      const j1 = byId['j1'], d2 = byId['d2'], gA = byId['gA'];
+      // Within the half square the snap onto the grid may take.
+      ok(Math.abs((j1.x - d2.x) - (240 - 330)) <= 10 && j1.y - d2.y === 190 - 240,
+        'the junction kept its place beside what it feeds (' + (j1.x - d2.x) + ',' + (j1.y - d2.y) + ')');
+      ok(!(j1.y > gA.y && j1.y < gA.y + gA.h),
+        'and is not inside the box that grew');
+      ok(Math.abs(d2.x - 330) <= 10, 'the debug in the other box was not laid out with the chain (' + d2.x + ')');
+    }
+  }
+  ok(rows.none === 80 && rows.wire === 80 && rows.junction === 80,
+    'the branch is one row down however B is fed (' + JSON.stringify(rows) + ')');
+}
+
+async function scenarioAJunctionTheBoxGrewOverGoesBelowIt() {
+  console.log('\nScenario 12: a junction a growing box would swallow takes what it feeds below the box');
+  // The junction fans out to two boxes that move different amounts, so it
+  // does not follow either; box A grows over it.
+  const nodes = [
+    { id: 'i', type: 'inject', z: 'tab1', name: 'start', x: 170, y: 100, g: 'gA', wires: [['d1', 'j1']] },
+    { id: 'd1', type: 'debug', z: 'tab1', name: 'A', x: 330, y: 100, g: 'gA', wires: [] },
+    { id: 'b1', type: 'debug', z: 'tab1', name: 'B', x: 200, y: 260, g: 'gB', wires: [] },
+    { id: 'c1', type: 'debug', z: 'tab1', name: 'C', x: 500, y: 260, g: 'gC', wires: [] }];
+  const junctions = [{ id: 'j1', type: 'junction', z: 'tab1', x: 340, y: 180, wires: [['b1', 'c1']] }];
+  const groups = [
+    { id: 'gA', type: 'group', z: 'tab1', name: 'A', nodes: ['i', 'd1'] },
+    { id: 'gB', type: 'group', z: 'tab1', name: 'B', nodes: ['b1'] },
+    { id: 'gC', type: 'group', z: 'tab1', name: 'C', nodes: ['c1'] }];
+  const msg = fence({
+    nodes: { function_more: { type: 'function', name: 'more', props: { func: 'return msg;' } } },
+    connections: [{ from: 'inject_start', to: 'function_more' }],
+  });
+  const { res, byId } = await runImport(nodes, junctions, groups, msg);
+  const j1 = byId['j1'], gA = byId['gA'];
+  ok(res && res.ok && !(j1.x > gA.x && j1.x < gA.x + gA.w && j1.y > gA.y && j1.y < gA.y + gA.h),
+    'the junction is not left inside box A (' + j1.x + ',' + j1.y + ')');
+  ok(j1.y < byId['b1'].y && j1.y > gA.y + gA.h,
+    'it sits between box A and what it feeds below');
+}
+
 async function run() {
   await scenarioJunctionSurvivesAddNode();
   await scenarioEditKeepsGroupMembership();
@@ -436,6 +507,8 @@ async function run() {
   await scenarioRoutingFollowsTheBoxItServes();
   await scenarioARemovedConnectionIsCutThroughRouting();
   await scenarioACrossTabConnectionIsCutWhenBothTabsAreInContext();
+  await scenarioABranchAddedInOneBoxStaysInIt();
+  await scenarioAJunctionTheBoxGrewOverGoesBelowIt();
   summary();
 }
 
