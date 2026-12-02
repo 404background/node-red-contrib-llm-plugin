@@ -1129,4 +1129,39 @@ describe('Everything the layout moves lands on the grid', function() {
     });
 });
 
+// Widths the Node-RED 5.0.8 editor drew for these nodes (14px Helvetica
+// Neue / Arial). The estimate is what places new nodes when no editor is
+// there to measure them; one grid square off leaves a 3-square gap.
+describe('estimateNodeWidth matches the width the editor draws', function() {
+    const drawn = [
+        [{ type: 'inject', name: '5秒ごと', repeat: '5' }, 120],
+        [{ type: 'inject', name: '5秒ごと' }, 100],
+        [{ type: 'inject' }, 120],
+        [{ type: 'inject', payloadType: 'str', payload: 'hello' }, 100],
+        [{ type: 'debug' }, 140],
+        [{ type: 'debug', name: '結果' }, 100],
+        [{ type: 'function', name: '名前の長いfunction' }, 180],
+        [{ type: 'function', name: 'センサーの値を温度と湿度に分ける' }, 300],
+        [{ type: 'switch', name: '30度より高いか' }, 160],
+        [{ type: 'change', name: '温度を記録' }, 140],
+        [{ type: 'comment', name: '見出しのコメント' }, 180],
+        [{ type: 'comment', name: '温度センサーの値を記録する' }, 240],
+        [{ type: 'comment' }, 120],
+        [{ type: 'http in' }, 100],
+        [{ type: 'link in' }, 30],
+        [{ type: 'switch' }, 100],
+    ];
+    drawn.forEach(function(c) {
+        it(JSON.stringify(c[0]) + ' is ' + c[1] + 'px', function() {
+            const w = Layout.estimateNodeWidth(c[0], {});
+            assert(w === c[1], 'estimated ' + w);
+        });
+    });
+    it('a caller that knows the node\'s ports decides the input stub', function() {
+        const w = Layout.estimateNodeWidth({ type: 'my-sensor', name: 'timestamp' }, { hasInput: function() { return false; } });
+        const wIn = Layout.estimateNodeWidth({ type: 'my-sensor', name: 'timestamp' }, {});
+        assert(w === 120 && wIn === 140, 'without input ' + w + ', with ' + wIn);
+    });
+});
+
 summary();

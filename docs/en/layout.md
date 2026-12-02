@@ -17,10 +17,10 @@ const flow = [
     { id: 'c', type: 'debug',    wires: [] }
 ];
 Layout.reflowCanvasNodes(flow, { startX: 100, startY: 100 });
-// inject=120, function=140, debug=120 (grid-snapped from estimate)
-// leftEdges:    a=100,         b=260 (=100+120+40),  c=440 (=260+140+40)
-// x (centres):  a=160,         b=330,                c=500
-// y all 100 (single row, single component)
+// inject=120 ("timestamp"), function=120, debug=140 ("msg.payload")
+// leftEdges:    a=100,         b=260 (=100+120+40),  c=420 (=260+120+40)
+// x (centres):  a=160,         b=320,                c=490
+// y all 120 (startY is the row's top edge; its centre rounded up to the grid)
 ```
 
 ### 2. Inserting a node between two existing ones
@@ -28,7 +28,7 @@ Layout.reflowCanvasNodes(flow, { startX: 100, startY: 100 });
 ```js
 const merged = [
     { id: 'a', type: 'inject',   x: 100, y: 100, wires: [['n']] },
-    { id: 'n', type: 'function', wires: [['b']] },                  // new (140-px wide)
+    { id: 'n', type: 'function', wires: [['b']] },                  // new (120-px wide)
     { id: 'b', type: 'debug',    x: 280, y: 100, wires: [] }
 ];
 Layout.placeAddedNodesNearNeighbors(
@@ -36,8 +36,8 @@ Layout.placeAddedNodesNearNeighbors(
     { a: true, b: true },
     { a: { x: 100, y: 100 }, b: { x: 280, y: 100 } }
 );
-// a stays at 100, n placed centre 270 (left edge 200 = 100+60+40), then
-// Step 3.4 shifts b right so its left edge sits at n.right+40=380 (b.x=440).
+// a stays at 100, n placed centre 260 (left edge 200 = 100+60+40), then
+// Step 3.4 shifts b right so its left edge sits at n.right+40=360 (b.x=430).
 ```
 
 ### 3. Bare topological positions (no pixels)
@@ -251,32 +251,53 @@ and then reflowing it must not move anything. It was written twice before,
 with a comment on the second copy asking it to mirror the first.
 
 Width comes from `getNodeWidth` (caller hook → `options.getNodeWidth` →
-`estimateNodeWidth`). The hook lets callers feed in live measured widths
-(e.g. `RED.nodes.node(id).w` from the live editor) — with exact widths
-every adjacent pair ends up with exactly `edgeGap` (2 grid squares) of
-visible clearance regardless of label length. The fallback estimate
-mirrors the editor's own formula (view.js redraw, verified against
-NR 4.1.7):
+`estimateNodeWidth`). With exact widths every adjacent pair ends up with
+exactly `edgeGap` (2 grid squares) of visible clearance regardless of label
+length; a width off by one grid square leaves a 3-square gap, or puts a
+comment's left edge off its node's.
+
+The editor sizes a node like this (red.js, `redrawNode`, checked against
+Node-RED 5.0.8):
 
 ```
-w = max(node_width, 20 * ceil((labelTextWidth + 50 + (inputs>0 ? 7 : 0)) / 20))
+w = max(node_width, 20 * ceil((labelTextWidth + 50 + (inputs > 0 ? 7 : 0)) / 20))
 ```
 
-using per-character text-width estimates (Latin ~7.5 px, CJK /
-fullwidth ~14 px) plus a node-type-dependent chrome:
+and draws a node with a hidden label (link nodes by default, or `l: false`)
+`node_height` (30 px) wide. The same formula holds for comment nodes, which
+have no input. `labelTextWidth` is the label's rendered width in the
+editor's label font (14 px Helvetica Neue / Arial), and the label is not
+always the name: an unnamed debug node reads `msg.payload`, an unnamed
+inject node `timestamp`, and a repeating inject node adds a tab and `↻`
+after its name.
 
-- **Regular nodes** (inject, function, debug, etc.): chrome = 57 px
-  (editor's 50 px chrome + 7 px input-port stub; ≤7 px high for
-  no-input types, absorbed by the grid snap).
-- **Comment nodes** (`type === 'comment'`): chrome = 24 px — matched
-  empirically to the rendered comment (smaller icon, no port stubs);
-  a larger chrome visibly pushes wide captions right of their
-  target's left edge.
+- **In the editor**, the importer passes `getNodeWidth`: a node already drawn
+  with the same label returns its `w`; any other node (new, or renamed) is
+  measured the way the editor will draw it. Its label comes from
+  `RED.utils.getNodeLabel` on the node's own definition, with the
+  definition's defaults for properties the reply left out, and is measured
+  in a hidden span with the editor's `red-ui-flow-node-label` class. Whether
+  it has an input comes from the definition (`options.hasInput`).
+- **Without an editor** (tests, the converter), `estimateNodeWidth` applies
+  the same formula with the label's width summed per character from Arial's
+  advance widths (full-width CJK / kana: 14 px), the default labels above,
+  the inject suffix (15 px for `↻`, 8 px for `¹`), and a list of core types
+  without an input (inject, comment, catch, status, complete, link in,
+  http in, mqtt in, tcp in, udp in, websocket in, watch). Default labels are
+  the English ones; the editor path follows the user's language.
 
-With the importer's default `edgeGap = 40` two default-named ~120 px
-nodes sit ~160 px centre-to-centre, leaving 2 grid squares of visible
-clearance between them — close to the spacing Node-RED itself produces
-when you drag nodes onto the canvas one at a time.
+Before, the estimate counted every character at 14 px once the label had
+one full-width character, added the 7 px input stub to every type, and used
+the type as the label, and gave comments a 24 px chrome. A switch named
+"30度より高いか" came out 180 px against a drawn 160 px, an unnamed debug
+node 100 px against 140 px, and the comment "温度センサーの値を記録する"
+220 px against 240 px, so new nodes were left with 3-square gaps (or
+touching their neighbour) and captions off their node's left edge.
+
+With the importer's default `edgeGap = 40` two default-named 100 px nodes
+sit 140 px centre-to-centre, leaving 2 grid squares of visible clearance
+between them — close to the spacing Node-RED itself produces when you drag
+nodes onto the canvas one at a time.
 
 ## Group boxes
 
@@ -463,17 +484,18 @@ in the `nodes` map.
 
 | Node | width | leftEdge | x (centre) | y |
 |------|------:|---------:|----------:|--:|
-| `a1` (inject, "Sensor")                | 120 | 200 | 260 | 220 |
-| `a2` (function, "Compute aggregated…") | 320 | 360 | 520 | 220 |
-| `a3` (debug)                           | 120 | 720 | 780 | 220 |
+| `a1` (inject, "Sensor")                | 100 | 200 | 250 | 220 |
+| `a2` (function, "Compute aggregated…") | 300 | 340 | 490 | 220 |
+| `a3` (debug)                           | 140 | 680 | 750 | 220 |
 | `b1` (inject)                          | 120 | 200 | 260 | 320 |
 | `b2` (function, "fn")                  | 100 | 360 | 410 | 320 |
-| `b3` (debug)                           | 120 | 500 | 560 | 320 |
+| `b3` (debug)                           | 140 | 500 | 570 | 320 |
 
-`b3` lands at leftEdge 500 (= 360 + 100 + 40), not at 720 — it follows
-Flow B's own width, not Flow A's. `a1` and `b1` share leftEdge 200; `a2`
-and `b2` share leftEdge 360 (both downstream of a default-width inject);
-deeper columns diverge. The first row's centre is `200 + 15` rounded up to
+`b3` lands at leftEdge 500 (= 360 + 100 + 40), not at 680 — it follows
+Flow B's own width, not Flow A's. `a1` and `b1` share leftEdge 200; from
+there each chain advances by its own widths (`a2` at 340 after the 100 px
+"Sensor", `b2` at 360 after the 120 px unnamed inject, which reads
+"timestamp"). The first row's centre is `200 + 15` rounded up to
 220; Flow B is one component step (`30 + 60` rounded up to 100) below, so
 the gap between Flow A's bottom (235) and Flow B's top (305) is 70px.
 
@@ -506,23 +528,23 @@ to a neighbouring flow happens to overlap it — the neighbour just slides down.
 
 #### Worked examples
 
-Default-named nodes (inject=120, function=140, debug=120), `edgeGap = 40`:
+Default-named nodes (inject=120, function=120, debug=140), `edgeGap = 40`:
 
-| State | A (inject, 120) | N (function, 140) | B (debug, 120) |
+| State | A (inject, 120) | N (function, 120) | B (debug, 140) |
 |-------|---|---|---|
 | Before | (100, 100) | — | (280, 100) |
-| Step 3 | (100, 100) | (270, 100) ← leftEdge=200 | (280, 100) ← overlap |
-| Step 3.4 | (100, 100) | (270, 100) | (440, 100) ← leftEdge=380 |
+| Step 3 | (100, 100) | (260, 100) ← leftEdge=200 | (280, 100) ← overlap |
+| Step 3.4 | (100, 100) | (260, 100) | (430, 100) ← leftEdge=360 |
 
-`A→N: leftEdge(N) = A.rightEdge + 40 = 160 + 40 = 200`, `x(N) = 200 + 70 = 270`.
-`N→B (Step 3.4): leftEdge(B) = N.rightEdge + 40 = 340 + 40 = 380`, `x(B) = 380 + 60 = 440`.
+`A→N: leftEdge(N) = A.rightEdge + 40 = 160 + 40 = 200`, `x(N) = 200 + 60 = 260`.
+`N→B (Step 3.4): leftEdge(B) = N.rightEdge + 40 = 320 + 40 = 360`, `x(B) = 360 + 70 = 430`.
 
-Wide N (label "Compute aggregated rolling average" → 320 px):
+Wide N (label "Compute aggregated rolling average" → 300 px):
 
-| State | A (inject, 120) | N (320) | B (debug, 120) |
+| State | A (inject, 120) | N (300) | B (debug, 140) |
 |-------|---------|---------|---------|
-| Step 3 | (100, 100) | (360, 100) ← leftEdge=200 | (280, 100) |
-| Step 3.4 | (100, 100) | (360, 100) | (620, 100) ← leftEdge=560 |
+| Step 3 | (100, 100) | (350, 100) ← leftEdge=200 | (280, 100) |
+| Step 3.4 | (100, 100) | (350, 100) | (610, 100) ← leftEdge=540 |
 
 Cross-component push (Step 3.5b), `bandGap = 60`, `nodeHeight = 30`:
 

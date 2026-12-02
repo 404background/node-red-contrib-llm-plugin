@@ -628,6 +628,73 @@
     }
 
     // ================================================================== //
+    //  Node Width, as the Editor Draws It                                 //
+    // ================================================================== //
+
+    // The editor sizes a node from its label's rendered width (red.js,
+    // redrawNode): max(100, 20 * ceil((label + 50 + (inputs > 0 ? 7 : 0)) / 20)),
+    // or the node height when the label is hidden. The label comes from the
+    // node's own definition (a debug node with no name reads "msg.payload"),
+    // and is measured in a span with the editor's label class, as the editor
+    // measures it. See docs/{en,jp}/layout.md — Width-aware spacing.
+    let labelMeasure = null;
+    let labelWidthCache = {};
+    function measureLabelText(text) {
+        if (Object.prototype.hasOwnProperty.call(labelWidthCache, text)) return labelWidthCache[text];
+        if (!labelMeasure) {
+            let host = (typeof document !== 'undefined') && document.getElementById('red-ui-editor');
+            if (!host) return undefined;
+            labelMeasure = document.createElement('span');
+            labelMeasure.className = 'red-ui-flow-node-label';
+            labelMeasure.style.position = 'absolute';
+            labelMeasure.style.top = '-1000px';
+            labelMeasure.style.visibility = 'hidden';
+            host.appendChild(labelMeasure);
+        }
+        labelMeasure.textContent = text;
+        let w = labelMeasure.offsetWidth;
+        labelWidthCache[text] = w;
+        return w;
+    }
+
+    function editorHasInput(type) {
+        try {
+            let def = RED.nodes.getType(type);
+            if (def && typeof def.inputs === 'number') return def.inputs > 0;
+        } catch (e) { /* ignore */ }
+        return undefined;
+    }
+
+    function editorNodeWidth(n) {
+        try {
+            if (!n || typeof n.type !== 'string' || n.type === 'junction') return undefined;
+            let def = RED.nodes.getType(n.type);
+            if (!def) return undefined;
+            let showLabel = Object.prototype.hasOwnProperty.call(n, 'l') ? !!n.l
+                : (Object.prototype.hasOwnProperty.call(def, 'showLabel') ? !!def.showLabel : true);
+            if (!showLabel) return 30;
+            // The label function reads the node's properties, with the
+            // definition's defaults for those the reply left out.
+            let probe = {};
+            Object.keys(def.defaults || {}).forEach(function(k) {
+                if (def.defaults[k] && def.defaults[k].value !== undefined) probe[k] = def.defaults[k].value;
+            });
+            Object.keys(n).forEach(function(k) { probe[k] = n[k]; });
+            probe._def = def;
+            probe._ = def._ || function(k) { return RED._(k); };
+            let label = RED.utils.getNodeLabel(probe, n.type);
+            let text;
+            String(label).split(/\\n /).forEach(function(line) {
+                let w = measureLabelText(line);
+                if (typeof w === 'number' && (text === undefined || w > text)) text = w;
+            });
+            if (text === undefined) return undefined;
+            return Math.max(100, 20 * Math.ceil((text + 50 + (def.inputs > 0 ? 7 : 0)) / 20));
+        } catch (e) { /* fall back to the estimate */ }
+        return undefined;
+    }
+
+    // ================================================================== //
     //  Rebuild Workspace Flow                                             //
     // ================================================================== //
 
@@ -663,17 +730,19 @@
         });
         // The live `.w` is measured from the rendered SVG, so it is only
         // valid while the label is unchanged. See docs/{en,jp}/layout.md.
+        // A node not drawn yet (new, or renamed) is measured the way the editor
+        // will draw it, so its gaps come out exact instead of estimated.
         function liveNodeWidth(n) {
             if (!n || !n.id) return undefined;
             try {
                 let live = RED.nodes.node(n.id);
-                if (!live || typeof live.w !== 'number' || live.w <= 0) return undefined;
-                let liveLabel = (typeof live.name === 'string' && live.name.trim()) ? live.name : (live.type || '');
-                let newLabel  = (typeof n.name    === 'string' && n.name.trim())    ? n.name    : (n.type    || '');
-                if (liveLabel !== newLabel) return undefined;
-                return live.w;
+                if (live && typeof live.w === 'number' && live.w > 0) {
+                    let liveLabel = (typeof live.name === 'string' && live.name.trim()) ? live.name : (live.type || '');
+                    let newLabel  = (typeof n.name    === 'string' && n.name.trim())    ? n.name    : (n.type    || '');
+                    if (liveLabel === newLabel) return live.w;
+                }
             } catch (e) { /* ignore */ }
-            return undefined;
+            return editorNodeWidth(n);
         }
         let layoutOpts = {
             startX: LAYOUT.startX, startY: LAYOUT.startY,
@@ -682,7 +751,8 @@
             componentGap: LAYOUT.componentGap,
             bandGap: LAYOUT.componentGap,
             isCanvasNode: isLayoutNode,
-            getNodeWidth: liveNodeWidth
+            getNodeWidth: liveNodeWidth,
+            hasInput: editorHasInput
         };
 
         // A rename changes the node's width and `x` is its CENTRE, so the

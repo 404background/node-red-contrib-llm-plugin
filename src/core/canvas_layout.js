@@ -313,27 +313,106 @@
             pickOption(opts, 'gridSize', LAYOUT_DEFAULTS.gridSize));
     }
 
-    // True if the label contains any non-ASCII char (Japanese, Chinese,
-    // accented Latin, etc.). Used to switch to a wider per-char estimate.
-    function hasWideChar(label) {
-        for (let i = 0; i < label.length; i++) {
-            if (label.charCodeAt(i) > 127) return true;
-        }
-        return false;
+    // Advance widths of the editor's label font (14px Helvetica Neue / Arial),
+    // from Arial's metrics in 1/1000 em. Anything not listed counts as a digit.
+    let ASCII_EM = (function() {
+        let t = {}, i;
+        let lower = 'abcdefghijklmnopqrstuvwxyz';
+        let lw = [556,556,500,556,556,278,556,556,222,222,500,222,833,556,556,556,556,333,500,278,556,500,722,500,500,500];
+        let upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+        let uw = [667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,667,778,722,667,611,722,667,944,667,667,611];
+        for (i = 0; i < 26; i++) { t[lower[i]] = lw[i]; t[upper[i]] = uw[i]; }
+        ' .,:;/\\|[]!\'`'.split('').forEach(function(c) { t[c] = 278; });
+        '-()'.split('').forEach(function(c) { t[c] = 333; });
+        t['"'] = 355; t['*'] = 389; t['+'] = 584; t['='] = 584; t['<'] = 584; t['>'] = 584;
+        t['#'] = 556; t['$'] = 556; t['_'] = 556; t['?'] = 556; t['%'] = 889; t['&'] = 667; t['@'] = 1015;
+        return t;
+    })();
+    let LABEL_FONT_PX = 14;
+
+    // Full-width (CJK, kana, full-width forms) glyphs are one em wide; other
+    // non-ASCII (accented Latin etc.) is taken as a digit-wide glyph.
+    function charWidth(ch) {
+        let code = ch.charCodeAt(0);
+        if (code < 128) return (ASCII_EM[ch] || 556) * LABEL_FONT_PX / 1000;
+        if ((code >= 0x1100 && code <= 0x115F) || (code >= 0x2E80 && code <= 0xA4CF) ||
+            (code >= 0xAC00 && code <= 0xD7A3) || (code >= 0xF900 && code <= 0xFAFF) ||
+            (code >= 0xFE30 && code <= 0xFE4F) || (code >= 0xFF00 && code <= 0xFF60) ||
+            (code >= 0xFFE0 && code <= 0xFFE6)) return LABEL_FONT_PX;
+        return 556 * LABEL_FONT_PX / 1000;
+    }
+    function labelTextWidth(label) {
+        let w = 0;
+        for (let i = 0; i < label.length; i++) w += charWidth(label[i]);
+        return w;
     }
 
-    // The editor's own width formula:
-    //   w = max(minWidth, grid * ceil((labelWidth + chrome) / grid))
+    // Core types without an input port: the editor adds the 7px port stub
+    // only to nodes that have one. A caller in the editor passes
+    // `options.hasInput(type)` from the node's own definition instead.
+    let NO_INPUT_TYPES = {
+        'inject': true, 'comment': true, 'catch': true, 'status': true, 'complete': true,
+        'link in': true, 'http in': true, 'mqtt in': true, 'tcp in': true, 'udp in': true,
+        'websocket in': true, 'watch': true
+    };
+
+    // The label the editor draws when the node has no name, for the core
+    // types whose label is not their type.
+    function defaultLabel(node) {
+        if (node.type === 'debug') {
+            let c = node.complete;
+            if (c === true || c === 'true') return 'msg';
+            if (typeof c === 'string' && c && c !== 'false') return 'msg.' + c;
+            return 'msg.payload';
+        }
+        if (node.type === 'http in') return 'http';
+        if (node.type === 'inject') {
+            let type = node.payloadType || 'date';
+            let payload = typeof node.payload === 'string' ? node.payload : '';
+            let topic = typeof node.topic === 'string' ? node.topic : '';
+            if (['str', 'string', 'num', 'bool', 'json'].indexOf(type) !== -1) {
+                if (topic && topic.length + payload.length <= 32) return topic + ':' + payload;
+                return (payload.length > 0 && payload.length < 24) ? payload : 'inject';
+            }
+            let word = { date: 'timestamp', bin: 'buffer', env: 'env variable' }[type];
+            if (word) return (topic && topic.length <= 16) ? topic + ':' + word : word;
+            return 'inject';
+        }
+        return node.type || '';
+    }
+
+    // The mark an inject node adds after its label: a tab and "↻" when it
+    // repeats, " ¹" when it fires once (rendered widths, in px).
+    function labelSuffixWidth(node) {
+        if (node.type !== 'inject') return 0;
+        if ((node.repeat && Number(node.repeat) !== 0) || node.crontab) return 15;
+        if (node.once) return 8;
+        return 0;
+    }
+
+    // The editor's own width formula (red.js, redrawNode):
+    //   w = max(node_width, grid * ceil((labelWidth + 50 + (inputs > 0 ? 7 : 0)) / grid))
+    // and the node height when the label is hidden (link nodes by default).
+    // Only the label's pixel width is estimated here; the editor measures it.
     // See docs/{en,jp}/layout.md — Width-aware spacing.
     function estimateNodeWidth(node, opts) {
         let minW = pickOption(opts, 'minNodeWidth', LAYOUT_DEFAULTS.minNodeWidth);
         let grid = pickOption(opts, 'gridSize',     LAYOUT_DEFAULTS.gridSize);
         if (!node || typeof node !== 'object') return minW;
-        let label = (typeof node.name === 'string' && node.name.trim()) ? node.name : (node.type || '');
-        let perChar = hasWideChar(label) ? 14 : 7.5;
-        let chrome = (node.type === 'comment') ? 24 : 57;
-        let w = Math.max(minW, label.length * perChar + chrome);
-        return Math.ceil(w / grid) * grid;
+        let isLink = node.type === 'link in' || node.type === 'link out';
+        let showLabel = Object.prototype.hasOwnProperty.call(node, 'l') ? !!node.l : !isLink;
+        if (!showLabel) return pickOption(opts, 'nodeHeight', LAYOUT_DEFAULTS.nodeHeight);
+        let label = (typeof node.name === 'string' && node.name.trim()) ? node.name : defaultLabel(node);
+        let hasInput = (opts && typeof opts.hasInput === 'function') ? opts.hasInput(node.type) : undefined;
+        if (typeof hasInput !== 'boolean') hasInput = !NO_INPUT_TYPES[node.type];
+        let text = 0;
+        String(label).split(/\\n /).forEach(function(line) {
+            let w = labelTextWidth(line);
+            if (w > text) text = w;
+        });
+        text += labelSuffixWidth(node);
+        let w = grid * Math.ceil((text + 50 + (hasInput ? 7 : 0)) / grid - 1e-9);
+        return Math.max(minW, w);
     }
 
     // A junction is a 10×10 routing point, not a node with a label.

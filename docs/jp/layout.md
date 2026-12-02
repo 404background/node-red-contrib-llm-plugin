@@ -17,10 +17,10 @@ const flow = [
     { id: 'c', type: 'debug',    wires: [] }
 ];
 Layout.reflowCanvasNodes(flow, { startX: 100, startY: 100 });
-// inject=120, function=140, debug=120 (grid-snapped from estimate)
-// leftEdges:    a=100,         b=260 (=100+120+40),  c=440 (=260+140+40)
-// x (centres):  a=160,         b=330,                c=500
-// y all 100 (single row, single component)
+// inject=120 ("timestamp"), function=120, debug=140 ("msg.payload")
+// leftEdges:    a=100,         b=260 (=100+120+40),  c=420 (=260+120+40)
+// x (centres):  a=160,         b=320,                c=490
+// y all 120 (startY is the row's top edge; its centre rounded up to the grid)
 ```
 
 ### 2. 既存の2ノードの間にノードを挿入
@@ -28,7 +28,7 @@ Layout.reflowCanvasNodes(flow, { startX: 100, startY: 100 });
 ```js
 const merged = [
     { id: 'a', type: 'inject',   x: 100, y: 100, wires: [['n']] },
-    { id: 'n', type: 'function', wires: [['b']] },                  // new (140-px wide)
+    { id: 'n', type: 'function', wires: [['b']] },                  // new (120-px wide)
     { id: 'b', type: 'debug',    x: 280, y: 100, wires: [] }
 ];
 Layout.placeAddedNodesNearNeighbors(
@@ -36,8 +36,8 @@ Layout.placeAddedNodesNearNeighbors(
     { a: true, b: true },
     { a: { x: 100, y: 100 }, b: { x: 280, y: 100 } }
 );
-// a stays at 100, n placed centre 270 (left edge 200 = 100+60+40), then
-// Step 3.4 shifts b right so its left edge sits at n.right+40=380 (b.x=440).
+// a stays at 100, n placed centre 260 (left edge 200 = 100+60+40), then
+// Step 3.4 shifts b right so its left edge sits at n.right+40=360 (b.x=430).
 ```
 
 ### 3. 純粋なトポロジカル位置(ピクセルなし)
@@ -243,27 +243,44 @@ distance(a, b) = (width(a) + width(b)) / 2 + edgeGap
 というのが条件である。以前は同じ処理が 2 か所に書かれており、片方に「もう一方と揃えること」
 という注記が付いていた。
 
-幅は、まず呼び出し元が渡した取得関数を試し、なければラベルからの推定に切り替える。取得関数を
-渡せるので、呼び出し元はエディタが実測した幅を使える。正確な幅が分かれば、隣り合うノードの
-あいだには、ラベルの長さによらず指定した余白(既定ではグリッド 2 マス分)がちょうど空く。
-推定に切り替えた場合の式は、エディタ自身の描画コードの式を写したものである(Node-RED 4.1.7 で確認)。
+幅は、まず呼び出し元が渡した取得関数を試し、なければラベルからの推定に切り替える。正確な幅が
+分かれば、隣り合うノードのあいだには、ラベルの長さによらず指定した余白(既定ではグリッド 2 マス分)が
+ちょうど空く。幅が 1 マスずれると、隙間が 3 マスになったり、コメントの左端がノードの左端から
+ずれたりする。
+
+エディタは、ノードの幅を次の式で決めている(red.js の `redrawNode`。Node-RED 5.0.8 で確認)。
 
 ```text
 w = max(node_width, 20 * ceil((labelTextWidth + 50 + (inputs>0 ? 7 : 0)) / 20))
 ```
 
-`labelTextWidth` は文字ごとに推定する(ラテン文字は約 7.5px、CJK / 全角は約 14px)。
-chrome(ラベル以外の部分の幅)はノードの種類によって異なる。
+ラベルを表示しないノード(既定では link ノード、または `l: false`)は、`node_height`(30px)の幅で
+描く。コメントノードも同じ式で、入力がないので 7px は足さない。`labelTextWidth` は、エディタの
+ラベルのフォント(14px の Helvetica Neue / Arial)で描いたときの幅である。ラベルは名前とは限らない。
+名前のない debug ノードは `msg.payload`、名前のない inject ノードは `timestamp` と表示され、
+繰り返しを設定した inject ノードは、名前の後ろにタブと `↻` が付く。
 
-- **通常ノード**(inject, function, debug など): chrome = 57px(エディタの 50px の chrome に、
-  入力ポートのスタブ 7px を加えたもの)。入力のない型では差が 7px 以下になり、グリッドスナップに
-  吸収される。
-- **コメントノード**: chrome = 24px。実際に描画されたコメントに経験的に合わせた値である
-  (アイコンが小さく、ポートの出っ張りもない)。ここを大きくすると、幅の広いキャプションが
-  対象ノードの左端より右へ押し出されてしまう。
+- **エディタの中**では、インポータが `getNodeWidth` を渡す。すでに同じラベルで描かれている
+  ノードは、その `w` を返す。それ以外(新しく作るノードと、名前が変わったノード)は、エディタが
+  描くときと同じ方法で測る。ラベルは、そのノードの定義から `RED.utils.getNodeLabel` で作る
+  (返答に書かれていないプロパティは、定義の既定値で補う)。幅は、エディタの
+  `red-ui-flow-node-label` のクラスを付けた見えない span で測る。入力の有無も定義から取る
+  (`options.hasInput`)。
+- **エディタがないとき**(テスト、変換器)は、`estimateNodeWidth` が同じ式で推定する。ラベルの幅は、
+  Arial の文字幅から 1 文字ずつ足す(全角の漢字・かなは 14px)。上の既定のラベルと、inject の
+  印(`↻` は 15px、`¹` は 8px)も数える。入力のない種類は、コアのノードの一覧(inject、comment、
+  catch、status、complete、link in、http in、mqtt in、tcp in、udp in、websocket in、watch)で
+  判断する。既定のラベルは英語のものを使う。エディタの中では、ユーザーの言語のラベルで測る。
 
-インポート時の既定である `edgeGap = 40` では、既定名のままの約 120px のノード 2 つは、中心間が
-約 160px になり、あいだにグリッド 2 マス分の余白が残る。ユーザーが Node-RED でノードを 1 つずつ
+以前の推定は、全角の文字が 1 つでもあるとすべての文字を 14px で数え、どの種類にも入力の 7px を
+足し、名前がなければ種類の名前をラベルとし、コメントには 24px を足していた。そのため、
+「30度より高いか」の switch は実際の 160px に対して 180px、名前のない debug ノードは 140px に
+対して 100px、「温度センサーの値を記録する」のコメントは 240px に対して 220px になり、
+新しく作ったノードの後ろの隙間が 3 マスになったり、コメントの左端がノードの左端からずれたり
+していた。
+
+インポート時の既定である `edgeGap = 40` では、既定名のままの 100px のノード 2 つは、中心間が
+140px になり、あいだにグリッド 2 マス分の余白が残る。ユーザーが Node-RED でノードを 1 つずつ
 ドラッグして置いたときにできる間隔とほぼ同じである。
 
 ## グループの枠
@@ -426,16 +443,17 @@ Flow A は幅広ラベル、Flow B は狭い。
 
 | Node | width | leftEdge | x (centre) | y |
 |------|------:|---------:|----------:|--:|
-| `a1` (inject, "Sensor")                | 120 | 200 | 260 | 220 |
-| `a2` (function, "Compute aggregated…") | 320 | 360 | 520 | 220 |
-| `a3` (debug)                           | 120 | 720 | 780 | 220 |
+| `a1` (inject, "Sensor")                | 100 | 200 | 250 | 220 |
+| `a2` (function, "Compute aggregated…") | 300 | 340 | 490 | 220 |
+| `a3` (debug)                           | 140 | 680 | 750 | 220 |
 | `b1` (inject)                          | 120 | 200 | 260 | 320 |
 | `b2` (function, "fn")                  | 100 | 360 | 410 | 320 |
-| `b3` (debug)                           | 120 | 500 | 560 | 320 |
+| `b3` (debug)                           | 140 | 500 | 570 | 320 |
 
-`b3` は leftEdge 720 ではなく 500(= 360 + 100 + 40)に着地する。Flow A ではなく Flow B 自身の
-幅に従うからである。`a1` と `b1` は leftEdge 200 を共有し、`a2` と `b2` は leftEdge 360 を共有する
-(どちらもデフォルト幅の inject の下流)。より深い列では分岐する。最初の行の中心は `200 + 15` を
+`b3` は leftEdge 680 ではなく 500(= 360 + 100 + 40)に着地する。Flow A ではなく Flow B 自身の
+幅に従うからである。`a1` と `b1` は leftEdge 200 を共有し、その先はそれぞれの鎖の幅で進む
+(`a2` は 100px の "Sensor" の後ろの 340、`b2` は名前がなく "timestamp" と表示される 120px の
+inject の後ろの 360)。最初の行の中心は `200 + 15` を
 切り上げた 220。Flow B はかたまり 1 ステップ分(`30 + 60` を切り上げて 100)下にあるので、
 Flow A の下端(235)と Flow B の上端(305)の縦ギャップは 70px になる。
 
@@ -467,23 +485,23 @@ Flow A の下端(235)と Flow B の上端(305)の縦ギャップは 70px にな�
 
 #### 具体例
 
-デフォルト名のノード(inject=120, function=140, debug=120)、`edgeGap = 40`:
+デフォルト名のノード(inject=120, function=120, debug=140)、`edgeGap = 40`:
 
-| State | A (inject, 120) | N (function, 140) | B (debug, 120) |
+| State | A (inject, 120) | N (function, 120) | B (debug, 140) |
 |-------|---|---|---|
 | Before | (100, 100) | — | (280, 100) |
-| Step 3 | (100, 100) | (270, 100) ← leftEdge=200 | (280, 100) ← overlap |
-| Step 3.4 | (100, 100) | (270, 100) | (440, 100) ← leftEdge=380 |
+| Step 3 | (100, 100) | (260, 100) ← leftEdge=200 | (280, 100) ← overlap |
+| Step 3.4 | (100, 100) | (260, 100) | (430, 100) ← leftEdge=360 |
 
-- `A→N: leftEdge(N) = A.rightEdge + 40 = 160 + 40 = 200`, `x(N) = 200 + 70 = 270`.
-- `N→B (Step 3.4): leftEdge(B) = N.rightEdge + 40 = 340 + 40 = 380`, `x(B) = 380 + 60 = 440`.
+- `A→N: leftEdge(N) = A.rightEdge + 40 = 160 + 40 = 200`, `x(N) = 200 + 60 = 260`.
+- `N→B (Step 3.4): leftEdge(B) = N.rightEdge + 40 = 320 + 40 = 360`, `x(B) = 360 + 70 = 430`.
 
-幅広の N(ラベル "Compute aggregated rolling average" → 320px):
+幅広の N(ラベル "Compute aggregated rolling average" → 300px):
 
-| State | A (inject, 120) | N (320) | B (debug, 120) |
+| State | A (inject, 120) | N (300) | B (debug, 140) |
 |-------|---------|---------|---------|
-| Step 3 | (100, 100) | (360, 100) ← leftEdge=200 | (280, 100) |
-| Step 3.4 | (100, 100) | (360, 100) | (620, 100) ← leftEdge=560 |
+| Step 3 | (100, 100) | (350, 100) ← leftEdge=200 | (280, 100) |
+| Step 3.4 | (100, 100) | (350, 100) | (610, 100) ← leftEdge=540 |
 
 コンポーネント間プッシュ(Step 3.5b)、`bandGap = 60`, `nodeHeight = 30`:
 
