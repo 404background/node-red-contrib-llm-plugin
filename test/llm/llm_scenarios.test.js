@@ -39,12 +39,15 @@ const CONFIG = (function() {
   cfg.models = (process.env.LLM_TEST_MODELS || process.env.LLM_TEST_MODEL || cfg.model)
     .split(',').map((m) => m.trim()).filter(Boolean);
   cfg.runs = Math.max(0, parseInt(process.env.LLM_TEST_RUNS, 10) || 0);
-  cfg.provider = process.env.LLM_TEST_PROVIDER === 'openai' ? 'openai' : 'ollama';
+  cfg.provider = ['openai', 'custom'].indexOf(process.env.LLM_TEST_PROVIDER) !== -1 ? process.env.LLM_TEST_PROVIDER : 'ollama';
+  // custom: any OpenAI-compatible chat-completions server (LLM_TEST_CUSTOM_URL, LLM_TEST_CUSTOM_KEY)
+  cfg.customBaseUrl = process.env.LLM_TEST_CUSTOM_URL || '';
+  cfg.customApiKey = process.env.LLM_TEST_CUSTOM_KEY || '';
   cfg.tokenBudget = parseInt(process.env.LLM_TEST_TOKEN_BUDGET, 10) || 0;
   return cfg;
 })();
 
-const TRANSPORT = /^error: .*(fetch failed|ECONN|socket|terminated|timed out|ETIMEDOUT|EAI_AGAIN|connection closed)/i;
+const TRANSPORT = /^error: .*(429|rate limit|fetch failed|ECONN|socket|terminated|timed out|ETIMEDOUT|EAI_AGAIN|connection closed)/i;
 // LLM_TEST_ONLY: comma-separated parts of scenario names.
 const ONLY = (process.env.LLM_TEST_ONLY || '').split(',').map((s) => s.trim()).filter(Boolean);
 const selected = (sc) => !ONLY.length || ONLY.some((part) => sc.name.indexOf(part) !== -1);
@@ -812,7 +815,37 @@ const SCENARIOS = [
 //  Runner                                                             //
 // ------------------------------------------------------------------ //
 
+// With SENTRY_DSN set (and @sentry/node installed), each attempt is traced as
+// one agent run: the model call, then the importer's steps as tools, so the
+// Sentry AI Agents views show where a scenario went wrong. LLM_TEST_RUN_LABEL
+// tags the run (e.g. "baseline" / "fixed") to compare two runs.
+const tracing = require(path.join(ROOT, 'src', 'tracing.js'));
+let attemptSeq = 0;
+
 async function runOnce(core, model, sc) {
+  tracing.init();
+  const agentName = 'llm-plugin-' + (sc.mode === 'ask' ? 'ask' : 'agent');
+  return tracing.agent(agentName, {
+    'gen_ai.request.model': model,
+    'llm_plugin.mode': sc.mode,
+    'llm_plugin.scenario': sc.name,
+    'llm_plugin.run_label': process.env.LLM_TEST_RUN_LABEL || undefined,
+    'gen_ai.input.messages': tracing.recordIO
+      ? JSON.stringify([{ role: 'user', parts: [{ type: 'text', content: sc.prompt }] }]) : undefined,
+  }, async (span) => {
+    tracing.setConversationId('scenario-' + process.pid + '-' + (++attemptSeq));
+    const result = await runOnceInner(core, model, sc, agentName);
+    span.setAttributes({ 'llm_plugin.pass': !result.problem, 'llm_plugin.problem': result.problem || 'ok' });
+    if (tracing.recordIO) {
+      span.setAttribute('gen_ai.output.messages',
+        JSON.stringify([{ role: 'assistant', parts: [{ type: 'text', content: tracing.clip(result.reply || '') }] }]));
+    }
+    if (result.problem) tracing.fail(span, result.problem.split(':')[0].slice(0, 60), result.problem.slice(0, 200));
+    return result;
+  });
+}
+
+async function runOnceInner(core, model, sc, agentName) {
   const canvas = sc.canvas();
   const mock = buildEditorMock({ tabs: canvas.tabs, nodes: clone(canvas.nodes), junctions: clone(canvas.junctions || []),
     groups: clone(canvas.groups || []), configs: clone(canvas.configs || []), activeId: 't1' });
@@ -822,31 +855,51 @@ async function runOnce(core, model, sc) {
     ? P.UI.getFlowsByIds(ids, { includeCanvasExtras: true }) : null;
   const settings = core.getPluginSettings();
   if (CONFIG.provider === 'openai') settings.openaiApiKey = openaiKey();
+  if (CONFIG.provider === 'custom') { settings.customBaseUrl = CONFIG.customBaseUrl; settings.customApiKey = CONFIG.customApiKey; }
   const messages = core.buildMessages(sc.prompt, context, 't1', settings, { mode: sc.mode });
-  const reply = await core.generateWithProvider(CONFIG.provider, settings, model, messages, { timeoutMs: CONFIG.timeoutMs });
-  return judge(sc, reply);
+  const reply = await core.generateWithProvider(CONFIG.provider, settings, model, messages,
+    { timeoutMs: CONFIG.timeoutMs, agentName: agentName });
+  return judge(sc, reply, agentName);
 }
 
 // What a reply does to the scenario's canvas, and whether that is what was asked.
-async function judge(sc, reply) {
+async function judge(sc, reply, agentName) {
+  const T = (name, desc, fn) => agentName ? tracing.tool(agentName, name, desc, {}, fn) : fn({ setAttributes() {}, setAttribute() {}, setStatus() {} });
   const canvas = sc.canvas();
   const mock = buildEditorMock({ tabs: canvas.tabs, nodes: clone(canvas.nodes), junctions: clone(canvas.junctions || []),
     groups: clone(canvas.groups || []), configs: clone(canvas.configs || []), activeId: 't1' });
   const P = loadPluginSandbox(mock.RED);
   const ids = sc.tabs || ['t1'];
   if (canvas.nodes.length || (canvas.junctions || []).length) P.UI.getFlowsByIds(ids, { includeCanvasExtras: true });
-  const schema = P.LLMJsonParser.extractVibeSchema(reply, P.FlowConverterCore);
+  const schema = T('extract_vibe_schema', 'Find the Vibe Schema JSON in the model reply', (s) => {
+    const found = P.LLMJsonParser.extractVibeSchema(reply, P.FlowConverterCore);
+    const nodes = found && Array.isArray(found.nodes) ? found.nodes : [];
+    s.setAttributes({ 'llm_plugin.schema_nodes': nodes.length,
+      'gen_ai.tool.call.result': JSON.stringify({ found: !!found, nodes: nodes.length }) });
+    if (!found && sc.mode !== 'ask' && !sc.allowNoSchema) tracing.fail(s, 'no_vibe_schema', 'no Vibe Schema in the reply');
+    return found;
+  });
   if (sc.mode === 'ask') return { problem: sc.checkReply(reply, schema), reply };
 
   if (!schema && !sc.allowNoSchema) return { problem: 'no Vibe Schema in the reply', reply };
   if (schema) {
-    const res = await P.Importer.importFlowFromMessage(reply, { mode: 'agent', allowedWorkspaceIds: ids });
+    const res = await T('import_flow', 'Convert the Vibe Schema to Node-RED nodes, lay them out and apply them to the canvas',
+      async (s) => {
+        const r = await P.Importer.importFlowFromMessage(reply, { mode: 'agent', allowedWorkspaceIds: ids });
+        s.setAttribute('gen_ai.tool.call.result', JSON.stringify({ ok: !!(r && r.ok), error: r && r.error ? String(r.error).slice(0, 200) : undefined }));
+        if (!r || !r.ok) tracing.fail(s, 'import_failed', String(r && r.error).slice(0, 200));
+        return r;
+      });
     if (!res || !res.ok) return { problem: 'import failed: ' + (res && res.error), reply };
   }
   const flow = [].concat(...canvas.tabs.map((t) => mock.snapshot(t.id)));
-  const broken = invariants(P, flow);
-  if (broken.length) return { problem: 'invariant: ' + broken.slice(0, 3).join('; '), reply };
-  return { problem: sc.check(flow, { mock, reply, schema }), reply };
+  return T('check_flow', 'Check the resulting flow: no broken wires or overlaps, and the requested change was made', (s) => {
+    const broken = invariants(P, flow);
+    const problem = broken.length ? 'invariant: ' + broken.slice(0, 3).join('; ') : sc.check(flow, { mock, reply, schema });
+    s.setAttribute('gen_ai.tool.call.result', JSON.stringify({ nodes: flow.length, problem: problem || null }));
+    if (problem) tracing.fail(s, problem.split(':')[0].slice(0, 60), String(problem).slice(0, 200));
+    return { problem, reply };
+  });
 }
 
 // Failed replies from logs: { model: [{ scenario, problem, reply }] }.
@@ -912,7 +965,7 @@ async function main() {
     countOpenAITokens();
   }
   const core = makeCore();
-  if (CONFIG.provider !== 'openai') {
+  if (CONFIG.provider === 'ollama') {
     let tags;
     try {
       tags = await (await fetch(CONFIG.ollamaUrl + '/api/tags')).json();
@@ -998,6 +1051,7 @@ async function main() {
       (Math.round(1000 * rates[m].pass / rates[m].total) / 10 + '%').padEnd(m.length)).join('  |  '));
     console.log('unanswered'.padEnd(width) + '  ' + CONFIG.models.map((m) => String(rates[m].lost).padEnd(m.length)).join('  |  '));
   }
+  await tracing.flush(15000);
   process.exit(failed ? 1 : 0);
 }
 

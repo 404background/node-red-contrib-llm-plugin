@@ -6,6 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { OpenAI } = require('openai');
 const FlowConverterCore = require('./core/flow_converter_core');
+const tracing = require('./tracing');
 
 // No fallback prompt: a failure here means the file did not ship, and a
 // stand-in would keep generating flows while silently dropping the rules the
@@ -525,7 +526,34 @@ function createLLMCore(RED) {
 
     // `options.timeoutMs` (0 = none) bounds the wait; `options.signal` lets
     // the caller give up earlier, e.g. when the requester went away.
+    // The model call, traced as a `gen_ai.chat` span when Sentry is on
+    // (src/tracing.js). The adapters fill `meta` with what the stream reports.
     function generateWithProvider(provider, settings, model, messages, options) {
+        tracing.init({ redact: redactSecrets });
+        const agentName = (options && options.agentName) || 'llm-plugin';
+        const providerName = provider === 'custom' ? 'openai' : provider;
+        let host;
+        try { host = provider === 'custom' ? new URL(String(settings.customBaseUrl)).hostname : undefined; } catch (e) { host = undefined; }
+        return tracing.chat(agentName, providerName, model, messages,
+            { 'llm_plugin.provider': provider, 'server.address': host }, async function(span) {
+                const meta = {};
+                const started = Date.now();
+                try {
+                    const content = await callProvider(provider, settings, model, messages,
+                        Object.assign({}, options, { meta: meta, started: started }));
+                    tracing.recordReply(span, meta, content);
+                    if (options && options.meta) Object.assign(options.meta, meta);
+                    return content;
+                } catch (e) {
+                    tracing.fail(span, (e && e.code) || (e && e.name) || 'provider_error', String(e && e.message || e).slice(0, 200));
+                    throw e;
+                }
+            });
+    }
+
+    function callProvider(provider, settings, model, messages, options) {
+        const meta = (options && options.meta) || {};
+        const started = (options && options.started) || Date.now();
         const timeoutMs = (options && typeof options.timeoutMs === 'number' && options.timeoutMs > 0)
             ? Math.floor(options.timeoutMs)
             : 0;
@@ -534,21 +562,21 @@ function createLLMCore(RED) {
             if (!settings.openaiApiKey) {
                 return Promise.reject(new Error('OpenAI API key is not configured. Please set it in LLM Plugin settings.'));
             }
-            return generateWithOpenAIResponses(settings.openaiApiKey, model, messages, timeoutMs, signal);
+            return generateWithOpenAIResponses(settings.openaiApiKey, model, messages, timeoutMs, signal, meta, started);
         }
         if (provider === 'custom') {
             let baseUrl = (settings.customBaseUrl && String(settings.customBaseUrl).trim()) || '';
             if (!baseUrl) {
                 return Promise.reject(new Error('Custom endpoint Base URL is not configured. Please set it in LLM Plugin settings.'));
             }
-            return generateWithOpenAICompatible(settings.customApiKey, baseUrl, model, messages, timeoutMs, signal);
+            return generateWithOpenAICompatible(settings.customApiKey, baseUrl, model, messages, timeoutMs, signal, meta, started);
         }
-        return generateWithOllamaChat(settings, model, messages, timeoutMs, signal);
+        return generateWithOllamaChat(settings, model, messages, timeoutMs, signal, meta, started);
     }
 
     // Ollama chat generation (timeout 0 = wait indefinitely). `fetch` rather
     // than http/https: one code path for both schemes.
-    async function generateWithOllamaChat(settings, model, messages, timeout = 0, callerSignal) {
+    async function generateWithOllamaChat(settings, model, messages, timeout = 0, callerSignal, meta = {}, started = Date.now()) {
         const ollamaUrlStr = (settings && settings.ollamaUrl) || 'http://localhost:11434';
         // No fallback to localhost: the settings endpoint already rejects
         // unparseable URLs, and a silent redirect would be unexplainable.
@@ -580,7 +608,7 @@ function createLLMCore(RED) {
                 const responseData = await res.text();
                 throw new Error(`Ollama API error (${res.status}): ${responseData.substring(0, 200)}`);
             }
-            return await readOllamaStream(res.body);
+            return await readOllamaStream(res.body, meta, started);
         } catch (e) {
             if (callerSignal && callerSignal.aborted) throw e;
             // Callers detect a timeout by `err.code === 'ETIMEDOUT'` rather
@@ -597,7 +625,7 @@ function createLLMCore(RED) {
 
     // One JSON object per line; the reply is the `message.content` pieces
     // joined. An `error` line is Ollama failing mid-generation.
-    async function readOllamaStream(stream) {
+    async function readOllamaStream(stream, meta = {}, started = Date.now()) {
         const decoder = new TextDecoder();
         let buffer = '';
         let content = '';
@@ -610,10 +638,19 @@ function createLLMCore(RED) {
             try { obj = JSON.parse(line); } catch (e) { throw new Error('Invalid response format'); }
             if (obj && obj.error) throw new Error('Ollama API error: ' + String(obj.error).substring(0, 200));
             if (obj && obj.message && typeof obj.message.content === 'string') {
+                if (obj.message.content && meta.firstTokenMs === undefined) meta.firstTokenMs = Date.now() - started;
                 content += obj.message.content;
                 sawMessage = true;
             }
-            if (obj && obj.done === true) done = true;
+            if (obj && obj.message && typeof obj.message.thinking === 'string') {
+                meta.reasoning = (meta.reasoning || '') + obj.message.thinking;
+            }
+            if (obj && obj.done === true) {
+                done = true;
+                meta.finishReason = obj.done_reason;
+                meta.responseModel = obj.model;
+                meta.usage = { input: obj.prompt_eval_count, output: obj.eval_count };
+            }
         }
         for await (const chunk of stream) {
             buffer += decoder.decode(chunk, { stream: true });
@@ -704,19 +741,36 @@ function createLLMCore(RED) {
         if (!finished) throw connectionClosed();
     }
 
-    async function generateWithOpenAICompatible(apiKey, baseURL, model, messages, timeoutMs, signal) {
+    async function generateWithOpenAICompatible(apiKey, baseURL, model, messages, timeoutMs, signal, meta = {}, started = Date.now()) {
         const openai = openAIClient(apiKey, baseURL);
         let content = '';
         await readSdkStream(function(opts) {
-            return openai.chat.completions.create({
+            const body = {
                 messages: Array.isArray(messages) ? messages : [],
                 model: model,
                 stream: true,
-            }, opts);
+            };
+            // Token counts arrive in a last, choice-less chunk only when asked
+            // for. Asked only while tracing: an old server may reject the field.
+            if (tracing.enabled()) body.stream_options = { include_usage: true };
+            return openai.chat.completions.create(body, opts);
         }, function(part) {
+            if (part && part.usage) {
+                const d = part.usage.completion_tokens_details || {};
+                meta.usage = { input: part.usage.prompt_tokens, output: part.usage.completion_tokens, reasoning: d.reasoning_tokens };
+            }
+            if (part && part.model) meta.responseModel = part.model;
+            if (part && part.id) meta.responseId = part.id;
             const choice = part && part.choices && part.choices[0];
-            if (!choice) return undefined;
-            if (choice.delta && typeof choice.delta.content === 'string') content += choice.delta.content;
+            if (!choice) return meta.finishReason ? false : undefined;
+            const delta = choice.delta || {};
+            const thinking = delta.reasoning_content || delta.reasoning;
+            if (typeof thinking === 'string') meta.reasoning = (meta.reasoning || '') + thinking;
+            if (typeof delta.content === 'string') {
+                if (delta.content && meta.firstTokenMs === undefined) meta.firstTokenMs = Date.now() - started;
+                content += delta.content;
+            }
+            if (choice.finish_reason) meta.finishReason = choice.finish_reason;
             // The last chunk carries `finish_reason`; without it the stream was cut.
             return !!choice.finish_reason;
         }, timeoutMs, signal,
@@ -727,7 +781,7 @@ function createLLMCore(RED) {
 
     // System messages become `instructions`; the rest is the input. `store:
     // false`: OpenAI keeps a response for 30 days unless told not to.
-    async function generateWithOpenAIResponses(apiKey, model, messages, timeoutMs, signal) {
+    async function generateWithOpenAIResponses(apiKey, model, messages, timeoutMs, signal, meta = {}, started = Date.now()) {
         const openai = openAIClient(apiKey, null);
         const list = Array.isArray(messages) ? messages : [];
         const instructions = list.filter(function(m) { return m && m.role === 'system'; })
@@ -744,10 +798,20 @@ function createLLMCore(RED) {
             // A refusal is the model's answer too; dropping it would leave
             // an empty reply with no reason.
             if (ev.type === 'response.output_text.delta' || ev.type === 'response.refusal.delta') {
+                if (ev.delta && meta.firstTokenMs === undefined) meta.firstTokenMs = Date.now() - started;
                 content += ev.delta || '';
                 return false;
             }
-            if (ev.type === 'response.completed') return true;
+            if (ev.type === 'response.completed') {
+                const r = ev.response || {};
+                const u = r.usage || {};
+                meta.responseModel = r.model;
+                meta.responseId = r.id;
+                meta.finishReason = r.status;
+                meta.usage = { input: u.input_tokens, output: u.output_tokens,
+                    reasoning: u.output_tokens_details && u.output_tokens_details.reasoning_tokens };
+                return true;
+            }
             if (ev.type === 'response.incomplete') {
                 const why = ev.response && ev.response.incomplete_details && ev.response.incomplete_details.reason;
                 throw new Error('The reply was cut short' + (why ? ' (' + why + ')' : '') + '.');

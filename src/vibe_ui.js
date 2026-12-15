@@ -714,7 +714,11 @@
                     // Ask and Agent are different questions, not the same one
                     // handled differently afterwards: the server picks the
                     // instructions from this.
-                    mode: mode
+                    mode: mode,
+                    // Groups the requests of one chat as one conversation in
+                    // the server's traces (only used when tracing is on).
+                    chatId: (LLMPlugin.ChatManager && LLMPlugin.ChatManager.getCurrentChatId)
+                        ? LLMPlugin.ChatManager.getCurrentChatId() : undefined
                 }),
                 signal: currentAbortController.signal
             })

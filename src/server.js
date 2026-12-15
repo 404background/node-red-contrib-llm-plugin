@@ -5,6 +5,9 @@ const fs = require('fs-extra');
 const path = require('path');
 const crypto = require('crypto');
 const createLLMCore = require('./llm_core');
+const tracing = require('./tracing');
+const LLMJsonParser = require('./core/llm_json_parser');
+const FlowConverterCore = require('./core/flow_converter_core');
 
 function createLLMPluginServer(RED) {
     const core = createLLMCore(RED);
@@ -317,7 +320,7 @@ function createLLMPluginServer(RED) {
     // the server chooses the prompt. Bounded like the node, and abandoned when the
     // sidebar goes away (Stop only closes the connection).
     RED.httpAdmin.post('/llm-plugin/generate', guard(PERM_WRITE), async function(req, res) {
-        const { model, prompt, currentFlow, activeWorkspaceId, mode } = req.body;
+        const { model, prompt, currentFlow, activeWorkspaceId, mode, chatId } = req.body;
         if (!model || !prompt) {
             return res.status(400).json({ error: 'Model and prompt are required' });
         }
@@ -352,9 +355,26 @@ function createLLMPluginServer(RED) {
         const abort = new AbortController();
         res.on('close', function() { if (!res.writableFinished) abort.abort(); });
 
+        const agentMode = (mode === 'ask') ? 'ask' : 'agent';
+        const agentName = 'llm-plugin-' + agentMode;
+        tracing.init({ redact: redactSecrets });
         try {
-            const response = await generateWithProvider(provider, settings, model, enhancedMessages,
-                { timeoutMs: core.DEFAULT_TIMEOUT_MS, signal: abort.signal });
+            const response = await tracing.agent(agentName, {
+                'gen_ai.request.model': model,
+                'llm_plugin.mode': agentMode,
+                'llm_plugin.flow_nodes': Array.isArray(currentFlow) ? currentFlow.length : 0
+            }, async function(agentSpan) {
+                tracing.setConversationId(chatId);
+                const reply = await generateWithProvider(provider, settings, model, enhancedMessages,
+                    { timeoutMs: core.DEFAULT_TIMEOUT_MS, signal: abort.signal, agentName: agentName });
+                // The browser imports the reply; reading it here as well puts
+                // "did the model answer in Vibe Schema?" into the trace.
+                if (agentMode === 'agent' && tracing.enabled()) {
+                    const ok = checkVibeSchema(agentName, reply);
+                    agentSpan.setAttribute('llm_plugin.vibe_schema', ok);
+                }
+                return reply;
+            });
             res.json({ response: response, elapsed: Date.now() - genStart, model: model });
         } catch (error) {
             if (abort.signal.aborted) return;      // nobody is left to answer
@@ -378,6 +398,25 @@ function createLLMPluginServer(RED) {
             res.status(500).json({ error: errorMessage });
         }
     });
+
+    // `extract_vibe_schema` as a traced tool: the same parser the importer uses.
+    function checkVibeSchema(agentName, reply) {
+        return tracing.tool(agentName, 'extract_vibe_schema',
+            'Find the Vibe Schema JSON in the model reply, repairing what the importer would repair',
+            { 'gen_ai.tool.call.arguments': tracing.recordIO ? JSON.stringify({ reply_chars: String(reply || '').length }) : undefined },
+            function(span) {
+                let schema = null;
+                try { schema = LLMJsonParser.extractVibeSchema(reply, FlowConverterCore); } catch (e) { schema = null; }
+                const nodes = schema && Array.isArray(schema.nodes) ? schema.nodes : [];
+                span.setAttributes({
+                    'llm_plugin.schema_nodes': nodes.length,
+                    'gen_ai.tool.call.result': JSON.stringify({ found: !!schema, nodes: nodes.length,
+                        types: Array.from(new Set(nodes.map(function(n) { return n && n.type; }))).slice(0, 20) })
+                });
+                if (!schema) tracing.fail(span, 'no_vibe_schema', 'no Vibe Schema in the reply');
+                return !!schema;
+            });
+    }
 
     // --- Settings endpoints ---
     RED.httpAdmin.get('/llm-plugin/settings', guard(PERM_READ), function(req, res) {
