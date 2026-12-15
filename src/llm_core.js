@@ -528,20 +528,74 @@ function createLLMCore(RED) {
     // the caller give up earlier, e.g. when the requester went away.
     // The model call, traced as a `gen_ai.chat` span when Sentry is on
     // (src/tracing.js). The adapters fill `meta` with what the stream reports.
-    function generateWithProvider(provider, settings, model, messages, options) {
+    // Some OpenAI-compatible servers drop the `system` role without a word
+    // (found through the traces: llm-jp on one endpoint billed ~50 input
+    // tokens for a ~3,000-token prompt, and never answered in Vibe Schema).
+    // The input token count gives it away; such a model then gets the system
+    // prompt at the top of the first user message, now and for the rest of
+    // the process. Keyed by endpoint and model.
+    const dropsSystem = new Set();
+
+    function systemChars(messages) {
+        return (Array.isArray(messages) ? messages : []).filter(function(m) { return m && m.role === 'system'; })
+            .reduce(function(n, m) { return n + String(m.content || '').length; }, 0);
+    }
+
+    // Any tokenizer spends at least one token per ~6 characters of prose.
+    function systemDropped(messages, usage) {
+        const chars = systemChars(messages);
+        return chars >= 600 && usage && typeof usage.input === 'number' && usage.input < chars / 6;
+    }
+
+    function foldSystem(messages) {
+        const list = Array.isArray(messages) ? messages : [];
+        const sys = list.filter(function(m) { return m && m.role === 'system'; }).map(function(m) { return String(m.content); });
+        const rest = list.filter(function(m) { return m && m.role !== 'system'; }).map(function(m) { return Object.assign({}, m); });
+        if (!sys.length) return list;
+        const first = rest.findIndex(function(m) { return m.role === 'user'; });
+        const head = sys.join('\n\n');
+        if (first === -1) return [{ role: 'user', content: head }].concat(rest);
+        rest[first].content = head + '\n\n---\n\n' + String(rest[first].content);
+        return rest;
+    }
+
+    async function generateWithProvider(provider, settings, model, messages, options) {
+        const key = provider === 'custom' ? String(settings.customBaseUrl || '') + '|' + model : null;
+        if (key && dropsSystem.has(key)) {
+            return generateOnce(provider, settings, model, foldSystem(messages), options, { 'llm_plugin.system_folded': true });
+        }
+        const meta = {};
+        const content = await generateOnce(provider, settings, model, messages,
+            Object.assign({}, options, { meta: meta }), {});
+        if (key && systemDropped(messages, meta.usage)) {
+            dropsSystem.add(key);
+            return generateOnce(provider, settings, model, foldSystem(messages), options,
+                { 'llm_plugin.system_folded': true, 'llm_plugin.retry_reason': 'system_prompt_dropped' });
+        }
+        if (options && options.meta) Object.assign(options.meta, meta);
+        return content;
+    }
+
+    function generateOnce(provider, settings, model, messages, options, extraAttrs) {
         tracing.init({ redact: redactSecrets });
         const agentName = (options && options.agentName) || 'llm-plugin';
         const providerName = provider === 'custom' ? 'openai' : provider;
         let host;
         try { host = provider === 'custom' ? new URL(String(settings.customBaseUrl)).hostname : undefined; } catch (e) { host = undefined; }
         return tracing.chat(agentName, providerName, model, messages,
-            { 'llm_plugin.provider': provider, 'server.address': host }, async function(span) {
+            Object.assign({ 'llm_plugin.provider': provider, 'server.address': host,
+                'llm_plugin.system_prompt_chars': systemChars(messages) }, extraAttrs), async function(span) {
                 const meta = {};
                 const started = Date.now();
                 try {
                     const content = await callProvider(provider, settings, model, messages,
                         Object.assign({}, options, { meta: meta, started: started }));
                     tracing.recordReply(span, meta, content);
+                    if (systemDropped(messages, meta.usage)) {
+                        span.setAttribute('llm_plugin.system_prompt_dropped', true);
+                        tracing.fail(span, 'system_prompt_dropped',
+                            'the endpoint billed ' + meta.usage.input + ' input tokens for ' + systemChars(messages) + ' characters of system prompt');
+                    }
                     if (options && options.meta) Object.assign(options.meta, meta);
                     return content;
                 } catch (e) {
@@ -741,6 +795,8 @@ function createLLMCore(RED) {
         if (!finished) throw connectionClosed();
     }
 
+    const noUsageOption = new Set();
+
     async function generateWithOpenAICompatible(apiKey, baseURL, model, messages, timeoutMs, signal, meta = {}, started = Date.now()) {
         const openai = openAIClient(apiKey, baseURL);
         let content = '';
@@ -751,9 +807,15 @@ function createLLMCore(RED) {
                 stream: true,
             };
             // Token counts arrive in a last, choice-less chunk only when asked
-            // for. Asked only while tracing: an old server may reject the field.
-            if (tracing.enabled()) body.stream_options = { include_usage: true };
-            return openai.chat.completions.create(body, opts);
+            // for; they are how a dropped system prompt shows. A server that
+            // rejects the field is asked again without it.
+            if (!noUsageOption.has(baseURL)) body.stream_options = { include_usage: true };
+            return openai.chat.completions.create(body, opts).catch(function(e) {
+                if (!body.stream_options || !(e && e.status === 400 && /stream_options|include_usage/i.test(String(e.message)))) throw e;
+                noUsageOption.add(baseURL);
+                delete body.stream_options;
+                return openai.chat.completions.create(body, opts);
+            });
         }, function(part) {
             if (part && part.usage) {
                 const d = part.usage.completion_tokens_details || {};
