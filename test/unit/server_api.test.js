@@ -71,6 +71,20 @@ async function scenarioSettingsRejectUnknownProvider() {
   ok(r.status === 400, 'an unknown provider is a 400 (' + r.status + ')');
 }
 
+async function scenarioReasoningEffortIsKept() {
+  console.log('Settings keep a known reasoning effort and refuse an unknown one');
+  const post = RED.routes.post['/llm-plugin/settings'], get = RED.routes.get['/llm-plugin/settings'];
+  const bad = await call(post, { body: { provider: 'custom', customReasoningEffort: 'toString' } });
+  ok(bad.status === 400, 'an unknown effort is a 400 (' + bad.status + ')');
+  await call(post, { body: { provider: 'custom', customReasoningEffort: 'none' } });
+  await call(post, { body: { provider: 'custom' } });
+  const kept = (await call(get, {})).body;
+  ok(kept.customReasoningEffort === 'none', 'a save without the field keeps it (' + kept.customReasoningEffort + ')');
+  await call(post, { body: { provider: 'custom', customReasoningEffort: '' } });
+  const cleared = (await call(get, {})).body;
+  ok(cleared.customReasoningEffort === '', 'and the server default can be chosen again');
+}
+
 async function scenarioCheckpointMetaCounts() {
   console.log('A checkpoint\'s meta counts towards the storage limit');
   const r = await call(RED.routes.post['/llm-plugin/checkpoints/save'], {
@@ -116,6 +130,7 @@ async function scenarioRefusedConnectionIsNamed() {
 (async function run() {
   scenarioServesOnlyClientFiles();
   await scenarioSettingsRejectUnknownProvider();
+  await scenarioReasoningEffortIsKept();
   await scenarioCheckpointMetaCounts();
   await scenarioChatDeletedById();
   await scenarioRefusedConnectionIsNamed();

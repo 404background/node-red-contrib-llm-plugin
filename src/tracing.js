@@ -98,6 +98,10 @@ function agent(agentName, attrs, fn) {
         Object.assign({ 'gen_ai.operation.name': 'invoke_agent', 'gen_ai.agent.name': agentName }, attrs), fn);
 }
 
+// The test suite runs many requests in one process; without this they all land
+// in the process's one trace.
+function newTrace(fn) { return Sentry && Sentry.startNewTrace ? Sentry.startNewTrace(fn) : fn(); }
+
 function chat(agentName, provider, model, messages, attrs, fn) {
     return span('gen_ai.chat', 'chat ' + model, Object.assign({
         'gen_ai.operation.name': 'chat',
@@ -144,7 +148,7 @@ function setConversationId(id) {
 function flush(ms) { return Sentry ? Sentry.flush(ms || 5000) : Promise.resolve(true); }
 
 module.exports = {
-    init: init, enabled: enabled, agent: agent, chat: chat, tool: tool, fail: fail,
+    init: init, enabled: enabled, agent: agent, newTrace: newTrace, chat: chat, tool: tool, fail: fail,
     recordReply: recordReply, setConversationId: setConversationId, flush: flush,
     recordIO: RECORD_IO, clip: clip
 };

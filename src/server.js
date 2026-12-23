@@ -479,6 +479,8 @@ function createLLMPluginServer(RED) {
     }
 
     const PROVIDERS = { ollama: 1, openai: 1, custom: 1 };
+    // '' = the server's default; sent as `reasoning_effort` otherwise.
+    const REASONING_EFFORTS = { '': 1, none: 1, low: 1, medium: 1, high: 1 };
 
     RED.httpAdmin.post('/llm-plugin/settings', guard(PERM_WRITE), async function(req, res) {
         try {
@@ -496,6 +498,12 @@ function createLLMPluginServer(RED) {
                 newSettings.customBaseUrl, 'custom endpoint');
             newSettings.openaiApiKey = keyOrExisting(body.openaiApiKey, existing.openaiApiKey);
             newSettings.customApiKey = keyOrExisting(body.customApiKey, existing.customApiKey);
+            const effort = body.customReasoningEffort !== undefined && body.customReasoningEffort !== null
+                ? String(body.customReasoningEffort) : (existing.customReasoningEffort || '');
+            if (!Object.prototype.hasOwnProperty.call(REASONING_EFFORTS, effort)) {
+                throw badRequest('Unknown reasoning effort: ' + clip(effort, 40));
+            }
+            newSettings.customReasoningEffort = effort;
             // System prompt (user-authored, always save as-is)
             if (body.systemPrompt !== undefined && body.systemPrompt !== null) {
                 newSettings.systemPrompt = String(body.systemPrompt);

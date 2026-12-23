@@ -49,6 +49,7 @@
         let apiKeyInput       = root.querySelector('#openai-api-key');
         let customBaseUrlInput= root.querySelector('#custom-base-url');
         let customApiKeyInput = root.querySelector('#custom-api-key');
+        let customEffortSelect= root.querySelector('#custom-reasoning-effort');
         let systemPromptInput = root.querySelector('#llm-system-prompt');
         let resetPromptBtn    = root.querySelector('#llm-system-prompt-reset');
         let maxPromptLenInput = root.querySelector('#llm-max-prompt-length');
@@ -106,6 +107,7 @@
                         customApiKeyInput.placeholder = 'leave blank if not required';
                     }
                 }
+                if (customEffortSelect) customEffortSelect.value = data.customReasoningEffort || '';
                 if (systemPromptInput) {
                     let saved = data.systemPrompt;
                     systemPromptInput.value = (saved !== undefined && saved !== null) ? saved : DEFAULT_SYSTEM_PROMPT;
@@ -122,6 +124,7 @@
                     openaiApiKey: apiKeyInput.value,
                     customBaseUrl: customBaseUrlInput ? customBaseUrlInput.value : '',
                     customApiKey: customApiKeyInput ? customApiKeyInput.value : '',
+                    customReasoningEffort: customEffortSelect ? customEffortSelect.value : '',
                     systemPrompt: systemPromptInput ? systemPromptInput.value : '',
                     maxPromptLength: maxPromptLenInput ? maxPromptLenInput.value : 10000
                 };

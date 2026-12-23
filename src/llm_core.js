@@ -584,7 +584,8 @@ function createLLMCore(RED) {
         try { host = provider === 'custom' ? new URL(String(settings.customBaseUrl)).hostname : undefined; } catch (e) { host = undefined; }
         return tracing.chat(agentName, providerName, model, messages,
             Object.assign({ 'llm_plugin.provider': provider, 'server.address': host,
-                'llm_plugin.system_prompt_chars': systemChars(messages) }, extraAttrs), async function(span) {
+                'llm_plugin.system_prompt_chars': systemChars(messages),
+                'gen_ai.request.reasoning.level': (provider === 'custom' && settings.customReasoningEffort) || undefined }, extraAttrs), async function(span) {
                 const meta = {};
                 const started = Date.now();
                 try {
@@ -623,7 +624,8 @@ function createLLMCore(RED) {
             if (!baseUrl) {
                 return Promise.reject(new Error('Custom endpoint Base URL is not configured. Please set it in LLM Plugin settings.'));
             }
-            return generateWithOpenAICompatible(settings.customApiKey, baseUrl, model, messages, timeoutMs, signal, meta, started);
+            return generateWithOpenAICompatible(settings.customApiKey, baseUrl, model, messages, timeoutMs, signal, meta, started,
+                settings.customReasoningEffort);
         }
         return generateWithOllamaChat(settings, model, messages, timeoutMs, signal, meta, started);
     }
@@ -795,9 +797,11 @@ function createLLMCore(RED) {
         if (!finished) throw connectionClosed();
     }
 
-    const noUsageOption = new Set();
+    // Request fields a server has rejected, as `<Base URL>|<field>`.
+    const rejectedFields = new Set();
+    const OPTIONAL_FIELDS = { stream_options: /stream_options|include_usage/i, reasoning_effort: /reasoning/i };
 
-    async function generateWithOpenAICompatible(apiKey, baseURL, model, messages, timeoutMs, signal, meta = {}, started = Date.now()) {
+    async function generateWithOpenAICompatible(apiKey, baseURL, model, messages, timeoutMs, signal, meta = {}, started = Date.now(), reasoningEffort = '') {
         const openai = openAIClient(apiKey, baseURL);
         let content = '';
         await readSdkStream(function(opts) {
@@ -807,15 +811,26 @@ function createLLMCore(RED) {
                 stream: true,
             };
             // Token counts arrive in a last, choice-less chunk only when asked
-            // for; they are how a dropped system prompt shows. A server that
-            // rejects the field is asked again without it.
-            if (!noUsageOption.has(baseURL)) body.stream_options = { include_usage: true };
-            return openai.chat.completions.create(body, opts).catch(function(e) {
-                if (!body.stream_options || !(e && e.status === 400 && /stream_options|include_usage/i.test(String(e.message)))) throw e;
-                noUsageOption.add(baseURL);
-                delete body.stream_options;
-                return openai.chat.completions.create(body, opts);
+            // for; they are how a dropped system prompt shows.
+            body.stream_options = { include_usage: true };
+            // How long a reasoning model may think, when the user has set it.
+            if (reasoningEffort) body.reasoning_effort = reasoningEffort;
+            Object.keys(OPTIONAL_FIELDS).forEach(function(f) {
+                if (rejectedFields.has(baseURL + '|' + f)) delete body[f];
             });
+            // A server that rejects one of these fields is asked again without it.
+            const ask = function() {
+                return openai.chat.completions.create(body, opts).catch(function(e) {
+                    const field = e && (e.status === 400 || e.status === 422) && Object.keys(OPTIONAL_FIELDS).find(function(f) {
+                        return body[f] !== undefined && OPTIONAL_FIELDS[f].test(String(e.message));
+                    });
+                    if (!field) throw e;
+                    rejectedFields.add(baseURL + '|' + field);
+                    delete body[field];
+                    return ask();
+                });
+            };
+            return ask();
         }, function(part) {
             if (part && part.usage) {
                 const d = part.usage.completion_tokens_details || {};

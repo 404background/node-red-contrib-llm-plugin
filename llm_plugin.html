@@ -130,6 +130,16 @@
             <label for="custom-api-key"><i class="fa fa-key"></i> API Key (optional)</label>
             <input type="password" id="custom-api-key" placeholder="leave blank if not required" autocomplete="off">
         </div>
+        <div class="form-row">
+            <label for="custom-reasoning-effort"><i class="fa fa-lightbulb-o"></i> Reasoning</label>
+            <select id="custom-reasoning-effort">
+                <option value="">Server default</option>
+                <option value="none">None</option>
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+            </select>
+        </div>
         <div class="form-tips" style="font-size: 12px; color: #666; margin-top: 5px;">
             <i class="fa fa-info-circle"></i> For OpenAI-compatible endpoints (llama.cpp, LM Studio, vLLM, LocalAI, etc.). The Base URL is the full chat-completions root (e.g. <code>http://localhost:8080/v1</code>). API Key may be left blank for endpoints that don't require authentication.
         </div>

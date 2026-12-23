@@ -43,6 +43,7 @@ const CONFIG = (function() {
   // custom: any OpenAI-compatible chat-completions server (LLM_TEST_CUSTOM_URL, LLM_TEST_CUSTOM_KEY)
   cfg.customBaseUrl = process.env.LLM_TEST_CUSTOM_URL || '';
   cfg.customApiKey = process.env.LLM_TEST_CUSTOM_KEY || '';
+  cfg.reasoningEffort = process.env.LLM_TEST_REASONING_EFFORT || '';
   cfg.tokenBudget = parseInt(process.env.LLM_TEST_TOKEN_BUDGET, 10) || 0;
   return cfg;
 })();
@@ -50,7 +51,10 @@ const CONFIG = (function() {
 const TRANSPORT = /^error: .*(429|rate limit|fetch failed|ECONN|socket|terminated|timed out|ETIMEDOUT|EAI_AGAIN|connection closed)/i;
 // LLM_TEST_ONLY: comma-separated parts of scenario names.
 const ONLY = (process.env.LLM_TEST_ONLY || '').split(',').map((s) => s.trim()).filter(Boolean);
-const selected = (sc) => !ONLY.length || ONLY.some((part) => sc.name.indexOf(part) !== -1);
+// LLM_TEST_SHARD=i/n: every n-th scenario from the i-th (1-based), to run parts side by side.
+const SHARD = (process.env.LLM_TEST_SHARD || '1/1').split('/').map(Number);
+const selected = (sc, i) => (!ONLY.length || ONLY.some((part) => sc.name.indexOf(part) !== -1)) &&
+  i % SHARD[1] === SHARD[0] - 1;
 
 function openaiKey() {
   if (process.env.LLM_TEST_OPENAI_KEY) return process.env.LLM_TEST_OPENAI_KEY;
@@ -822,10 +826,17 @@ const SCENARIOS = [
 const tracing = require(path.join(ROOT, 'src', 'tracing.js'));
 let attemptSeq = 0;
 
+// A few fixed values, so Sentry can group by error.type; the sentence itself
+// goes in the span status and in llm_plugin.problem.
+function problemType(problem) {
+  if (/^no Vibe Schema/.test(problem)) return 'no_vibe_schema';
+  return /^error:/.test(problem) ? 'provider_error' : 'wrong_result';
+}
+
 async function runOnce(core, model, sc) {
   tracing.init();
   const agentName = 'llm-plugin-' + (sc.mode === 'ask' ? 'ask' : 'agent');
-  return tracing.agent(agentName, {
+  return tracing.newTrace(() => tracing.agent(agentName, {
     'gen_ai.request.model': model,
     'llm_plugin.mode': sc.mode,
     'llm_plugin.scenario': sc.name,
@@ -840,9 +851,9 @@ async function runOnce(core, model, sc) {
       span.setAttribute('gen_ai.output.messages',
         JSON.stringify([{ role: 'assistant', parts: [{ type: 'text', content: tracing.clip(result.reply || '') }] }]));
     }
-    if (result.problem) tracing.fail(span, result.problem.split(':')[0].slice(0, 60), result.problem.slice(0, 200));
+    if (result.problem) tracing.fail(span, problemType(result.problem), result.problem.slice(0, 200));
     return result;
-  });
+  }));
 }
 
 async function runOnceInner(core, model, sc, agentName) {
@@ -855,7 +866,7 @@ async function runOnceInner(core, model, sc, agentName) {
     ? P.UI.getFlowsByIds(ids, { includeCanvasExtras: true }) : null;
   const settings = core.getPluginSettings();
   if (CONFIG.provider === 'openai') settings.openaiApiKey = openaiKey();
-  if (CONFIG.provider === 'custom') { settings.customBaseUrl = CONFIG.customBaseUrl; settings.customApiKey = CONFIG.customApiKey; }
+  if (CONFIG.provider === 'custom') { settings.customBaseUrl = CONFIG.customBaseUrl; settings.customApiKey = CONFIG.customApiKey; settings.customReasoningEffort = CONFIG.reasoningEffort; }
   const messages = core.buildMessages(sc.prompt, context, 't1', settings, { mode: sc.mode });
   const reply = await core.generateWithProvider(CONFIG.provider, settings, model, messages,
     { timeoutMs: CONFIG.timeoutMs, agentName: agentName });
@@ -897,7 +908,7 @@ async function judge(sc, reply, agentName) {
     const broken = invariants(P, flow);
     const problem = broken.length ? 'invariant: ' + broken.slice(0, 3).join('; ') : sc.check(flow, { mock, reply, schema });
     s.setAttribute('gen_ai.tool.call.result', JSON.stringify({ nodes: flow.length, problem: problem || null }));
-    if (problem) tracing.fail(s, problem.split(':')[0].slice(0, 60), String(problem).slice(0, 200));
+    if (problem) tracing.fail(s, problemType(problem), String(problem).slice(0, 200));
     return { problem, reply };
   });
 }

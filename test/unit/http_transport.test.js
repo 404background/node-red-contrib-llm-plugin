@@ -236,6 +236,45 @@ async function scenarioOpenAICompatibleReadsAStream() {
   } finally { await s.close(); }
 }
 
+// `reasoning_effort` is sent only when set, and a server that does not know the
+// field is asked again without it, once: later requests leave it out.
+async function scenarioReasoningEffort() {
+  console.log('\nthe reasoning effort is optional, and dropped for a server that rejects it');
+  const bodies = [];
+  let reject = false;
+  const s = await serve((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const json = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      bodies.push(json);
+      if (reject && json.reasoning_effort !== undefined) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Unrecognized request argument supplied: reasoning_effort' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.end('data: ' + JSON.stringify({ id: 'x', object: 'chat.completion.chunk', created: 0, model: 'm',
+        choices: [{ index: 0, delta: { content: 'fine' }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+    });
+  });
+  const url = 'http://127.0.0.1:' + s.port + '/v1';
+  const msg = [{ role: 'user', content: 'hi' }];
+  try {
+    const core = createLLMCore(fakeRED());
+    await core.generateWithProvider('custom', { customBaseUrl: url }, 'm', msg, {});
+    ok(!('reasoning_effort' in bodies[0]), 'unset: the field is not sent');
+    await core.generateWithProvider('custom', { customBaseUrl: url, customReasoningEffort: 'none' }, 'm', msg, {});
+    ok(bodies[1].reasoning_effort === 'none', 'set: sent as given');
+    reject = true;
+    const out = await core.generateWithProvider('custom', { customBaseUrl: url, customReasoningEffort: 'none' }, 'm', msg, {});
+    ok(out === 'fine' && bodies.length === 4 && !('reasoning_effort' in bodies[3]), 'rejected: asked again without it');
+    ok(!!bodies[3].stream_options, 'and the token counts are still asked for');
+    await core.generateWithProvider('custom', { customBaseUrl: url, customReasoningEffort: 'none' }, 'm', msg, {});
+    ok(bodies.length === 5 && !('reasoning_effort' in bodies[4]), 'later requests leave it out at once');
+  } finally { await s.close(); }
+}
+
 // A proxy that drops the connection mid-reply ends the stream as cleanly as
 // the model does. Only the end marker (`done` / `finish_reason`) tells them apart.
 async function scenarioACutStreamIsNotAReply() {
@@ -336,6 +375,7 @@ async function run() {
   await scenarioOllamaTimeoutMidStream();
   await scenarioOpenAICompatibleReadsAStream();
   await scenarioOpenAIUsesTheResponsesApi();
+  await scenarioReasoningEffort();
   await scenarioACutStreamIsNotAReply();
   summary();
 }

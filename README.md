@@ -38,7 +38,7 @@ Requires Node-RED 4.0 or later on Node.js 22 or later.
 2. Configure provider in Settings:
 - Ollama: set URL (default `http://localhost:11434`)
 - OpenAI: set API key (called through the current Responses API)
-- Custom (OpenAI-compatible): set Base URL (e.g. `http://localhost:8080/v1`) and, if required, an API key. Use for llama.cpp, LM Studio, vLLM, LocalAI, or any other server speaking the OpenAI chat-completions API.
+- Custom (OpenAI-compatible): set Base URL (e.g. `http://localhost:8080/v1`) and, if required, an API key. Use for llama.cpp, LM Studio, vLLM, LocalAI, or any other server speaking the OpenAI chat-completions API. **Reasoning** sets how long a reasoning model may think (`reasoning_effort`); a server that does not know the field is asked again without it.
 3. Pick which flow tabs to include via the **flow selector** (check additional tabs in the dropdown to send them too). A new chat starts on the open flow; a chat you come back to — including the latest one when Node-RED restarts — brings back the flows it was working on.
 4. Pick the mode: **Ask** reads the selected flows and explains them (it never proposes a flow), **Agent** changes them and applies the result.
 5. Enter model and prompt.
