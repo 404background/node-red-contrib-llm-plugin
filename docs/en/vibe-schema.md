@@ -239,8 +239,8 @@ and deletions in any order.
 Both say `delete`, because a person reads the reply too: the chat shows it,
 and `"inject_old": null` does not say what it does. The older spellings are
 still read, since a model may write them: an alias mapped to `null` (or to
-`"delete"`) in `nodes`, `remove` for either list, and a connection inside
-the top-level `delete`. Internally a connection delete is carried as
+`"delete"`) in `nodes`, `remove` for either list, a connection inside
+the top-level `delete`, and `delete: { nodes: [...], connections: [...] }`. Internally a connection delete is carried as
 `{ remove: { from, to } }` from the parser on.
 
 A delete that contradicts the same reply is dropped: an alias the reply both

@@ -334,6 +334,15 @@ function scenarioAnAliasListReadsAsTheMap() {
   const mixed = schema(JSON.stringify({ delete: ['debug_a', { from: 'inject_tick', to: 'debug_b' }] }));
   ok(mixed && JSON.stringify(mixed.delete) === '["debug_a"]' && mixed.connections[0].remove.to === 'debug_b',
     'a connection among the aliases in a top-level `delete` reads as a connection delete');
+  // gemma-4-31B-it, on "delete two nodes at once".
+  const sorted = schema(JSON.stringify({ delete: { nodes: ['debug_a', 'debug_b'], connections: [{ from: 'inject_tick', to: 'debug_a' }] } }));
+  ok(sorted && JSON.stringify(sorted.delete) === '["debug_a","debug_b"]' && sorted.connections.length === 1 &&
+     sorted.connections[0].remove.to === 'debug_a',
+    '`delete: { nodes, connections }` reads as node deletes and connection deletes');
+  const nodesOnly = schema(JSON.stringify({ delete: { nodes: ['debug_a'] } }));
+  ok(nodesOnly && JSON.stringify(nodesOnly.delete) === '["debug_a"]', 'and so does `delete: { nodes }` alone');
+  const unclear = schema(JSON.stringify({ delete: { nodes: [{ name: 'x' }] } }));
+  ok(!unclear, 'a `delete` object of anything else is not guessed at');
   const word = schema(JSON.stringify({ nodes: { debug_a: 'delete', debug_log: { type: 'debug' } } }));
   ok(word && word.nodes.debug_a === null, '`"debug_a": "delete"` reads as a delete of debug_a');
 

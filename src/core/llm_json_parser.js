@@ -477,8 +477,17 @@
         }
         // A connection delete written at the top level (`delete: { from, to }`)
         // instead of inside `connections`, alone or among the aliases of
-        // node deletes, which stay where they are.
+        // node deletes, which stay where they are. `delete: { nodes: [...],
+        // connections: [...] }` is the same list, sorted by kind.
         ['delete', 'remove'].forEach(function(key) {
+            let kinds = out && !Array.isArray(out) && typeof out === 'object' ? out[key] : null;
+            if (kinds && typeof kinds === 'object' && !Array.isArray(kinds) && Object.keys(kinds).length > 0 &&
+                Object.keys(kinds).every(function(k) { return (k === 'nodes' || k === 'connections') && Array.isArray(kinds[k]); }) &&
+                (kinds.nodes || []).every(function(n) { return typeof n === 'string'; }) &&
+                (kinds.connections || []).every(function(c) { return isConnection(c) && !c.remove; })) {
+                out = Object.assign({}, out);
+                out[key] = (kinds.nodes || []).concat(kinds.connections || []);
+            }
             let rm = out && !Array.isArray(out) && typeof out === 'object' ? out[key] : null;
             let rmList = Array.isArray(rm) ? rm : (rm ? [rm] : []);
             let edges = rmList.filter(function(r) { return isConnection(r) && !r.remove; });
