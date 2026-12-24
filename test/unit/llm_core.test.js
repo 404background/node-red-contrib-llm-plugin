@@ -283,6 +283,36 @@ function askIsToldToExplainNotBuild() {
     'and so does a caller that names no mode, which is every existing one');
 }
 
+// "Put it back" needs the value from before the edit, which neither the canvas
+// nor the reply holds any more.
+function earlierTurnsAreSent() {
+  console.log('\nEarlier turns of the chat are sent with what they changed');
+  const core = require(CORE)({ nodes: {}, log: { info() {}, warn() {}, error() {} },
+    settings: { userDir: fs.mkdtempSync(path.join(os.tmpdir(), 'llm-hist-')), get() {}, set() { return Promise.resolve(); } } });
+  const tab = { id: 't1', type: 'tab', label: 'A' };
+  const before = [tab, { id: 'n1', type: 'inject', z: 't1', name: 'tick', repeat: '30', x: 10, wires: [['n2']] },
+    { id: 'n2', type: 'function', z: 't1', name: 'calc', func: 'return msg;', wires: [[]], credentials: { password: 'hunter2' } }];
+  const after = [tab, { id: 'n1', type: 'inject', z: 't1', name: 'tick', repeat: '5', x: 90, wires: [['n2']] }];
+  const msgs = core.buildMessages('Put it back', after, 't1', null,
+    { mode: 'agent', history: [{ prompt: 'Every 5 s', reply: 'done', flow: before }] });
+  ok(msgs.map(function(m) { return m.role; }).join() === 'system,user,assistant,user', 'the earlier turn sits between the instructions and the new request');
+  ok(/changed inject_tick; before: \{"repeat":"30"\}/.test(msgs[3].content), 'the value before the edit is given, and a mere move is not');
+  ok(/removed function_calc; it was .*return msg;/.test(msgs[3].content), 'a removed node comes with its settings');
+  ok(/\nPut it back$/.test(msgs[3].content) && msgs[2].content === 'done', 'the note is in front of the new request, not in the reply');
+  ok(!/hunter2/.test(JSON.stringify(msgs)), 'credentials do not reach the note');
+
+  const other = [{ id: 't2', type: 'tab', label: 'B' }, { id: 'm1', type: 'debug', z: 't2', name: 'log' }];
+  const switched = core.buildMessages('And here', other, 't2', null, { history: [{ prompt: 'p', reply: 'r', flow: before }] });
+  ok(switched[3].content === 'And here', 'a tab that is only no longer selected is not reported as deleted');
+
+  const many = [1, 2, 3, 4, 5].map(function(i) { return { prompt: 'p' + i, reply: 'x'.repeat(9000), flow: null }; });
+  const capped = core.buildMessages('q', null, null, null, { history: many });
+  ok(capped.length === 8 && capped[1].content === 'p3', 'only the last three turns are kept');
+  ok(capped[2].content.length < 1600, 'and a long reply is cut');
+  ok(core.buildMessages('q', null, null, null, { history: 'junk' }).length === 2 && core.buildMessages('q', null, null, null).length === 2,
+    'no usable history leaves the two messages there always were');
+}
+
 credentialKeyIsPluginOwned();
 legacyBlobsStillOpen();
 settingsWritesAreAwaited();
@@ -292,4 +322,5 @@ apiKeysDoNotEscape();
 aMissingKeyIsNamed();
 systemPromptShips();
 askIsToldToExplainNotBuild();
+earlierTurnsAreSent();
 summary();

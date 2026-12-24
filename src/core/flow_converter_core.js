@@ -1029,6 +1029,7 @@
 
     // Layout is not re-exported: use canvas_layout.js / LLMPlugin.CanvasLayout.
     return {
+        generateAlias: generateAlias,
         toIntermediate:      toIntermediate,
         toNodeRed:           toNodeRed,
         isVibeSchema:        isVibeSchema,

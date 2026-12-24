@@ -440,7 +440,12 @@ messages[0] = {
 messages[1] = { role: "user", content: <user prompt> }
 ```
 
-No chat history is sent — each request is stateless to the LLM.
+Up to three earlier turns of the same chat are sent in between
+(`historyMessages`). The next request starts with what changed on the canvas
+in between: the values before the edit and the settings of removed nodes
+(`describeChanges`). The text alone cannot answer "put the interval back". Each
+item is capped at 1,500 characters. The turns live in browser memory only, so a
+saved chat that is reopened starts without them.
 
 #### Security measures
 

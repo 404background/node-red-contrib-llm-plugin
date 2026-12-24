@@ -484,6 +484,80 @@ function createLLMCore(RED) {
             : '';
     }
 
+    // Earlier turns of the chat, so "put it back" or "add that one" means
+    // something. A turn is { prompt, reply, flow }: `flow` is what the canvas
+    // held when the turn was sent. The text alone does not say what a value
+    // was before the edit, so the edit itself is described from two flows.
+    // Only tabs present in both are compared: a tab that was merely not
+    // selected this time was not deleted.
+    const HISTORY_TURNS = 3;
+    const HISTORY_CHARS = 1500;
+    const POSITION_KEYS = { x: 1, y: 1, w: 1, h: 1, z: 1, g: 1, id: 1 };
+
+    // id -> alias, as the flow context names the same nodes.
+    function aliasesOf(nodes) {
+        const used = {}, out = {};
+        nodes.forEach(function(n) {
+            if (!n.type || n.type === 'tab') return;
+            used[out[n.id] = FlowConverterCore.generateAlias(n, used)] = true;
+        });
+        return out;
+    }
+
+    function describeChanges(before, after) {
+        const list = function(f) { return (Array.isArray(f) ? f : []).filter(function(n) { return n && n.id && n.type; })
+            .map(function(n) { const c = Object.assign({}, n); delete c.credentials; return c; }); };
+        const tabsOf = function(f) { const t = {}; f.forEach(function(n) { t[n.type === 'tab' ? n.id : (n.z || '')] = true; }); return t; };
+        let was = list(before), then = list(after);
+        const wasTabs = tabsOf(was), nowTabs = tabsOf(then);
+        const both = function(n) { const z = n.type === 'tab' ? n.id : (n.z || ''); return z ? (wasTabs[z] && nowTabs[z]) : true; };
+        const sameTabs = Object.keys(wasTabs).concat(Object.keys(nowTabs)).every(function(z) { return !z || (wasTabs[z] && nowTabs[z]); });
+        // A config node (no z) comes and goes with the tabs that use it.
+        const keep = function(n) { return both(n) && (sameTabs || n.z || now[n.id] && had0[n.id]); };
+        const now = {}, had0 = {}, oldNames = aliasesOf(was), newNames = aliasesOf(then), names = Object.assign({}, oldNames, newNames);
+        was.forEach(function(n) { had0[n.id] = true; });
+        then.forEach(function(n) { now[n.id] = n; });
+        was = was.filter(keep); then = then.filter(keep);
+        const show = function(key, value) {
+            return key === 'wires' && Array.isArray(value)
+                ? value.map(function(port) { return (Array.isArray(port) ? port : []).map(function(id) { return names[id] || id; }); })
+                : value;
+        };
+        const lines = [], had = {};
+        was.forEach(function(n) {
+            had[n.id] = true;
+            const m = now[n.id], old = {};
+            Object.keys(n).forEach(function(k) {
+                if (POSITION_KEYS[k] || (m && JSON.stringify(m[k]) === JSON.stringify(n[k]))) return;
+                old[k] = show(k, n[k]);
+            });
+            if (!m) lines.push('- removed ' + (oldNames[n.id] || n.type) + '; it was ' + JSON.stringify(old));
+            else if (Object.keys(old).length) lines.push('- changed ' + (newNames[n.id] || n.type) + '; before: ' + JSON.stringify(old));
+        });
+        then.forEach(function(n) { if (!had[n.id]) lines.push('- added ' + (newNames[n.id] || n.type)); });
+        return lines.join('\n');
+    }
+
+    function historyMessages(turns, currentFlow, userPrompt, detail) {
+        const list = (Array.isArray(turns) ? turns : []).slice(-HISTORY_TURNS);
+        const cut = function(t) { t = String(t || ''); return t.length > HISTORY_CHARS ? t.slice(0, HISTORY_CHARS) + ' …' : t; };
+        const out = [];
+        // The note goes in front of the next request: in the assistant's own
+        // message, small models copied it into their replies.
+        let note = '';
+        const ask = function(prompt) { const c = note ? note + '\n\n' + prompt : prompt; note = ''; return { role: 'user', content: c }; };
+        list.forEach(function(t, i) {
+            if (!t || !t.prompt) return;
+            const next = i + 1 < list.length ? (list[i + 1] || {}).flow : currentFlow;
+            const changes = detail === 'text' ? '' : describeChanges(t.flow, next);
+            out.push(ask(cut(t.prompt)));
+            out.push({ role: 'assistant', content: cut(t.reply) });
+            if (changes) note = '[Since the last request, the canvas changed like this]\n' + cut(changes) + '\n[My request now]';
+        });
+        out.push(ask(String(userPrompt || '')));
+        return out;
+    }
+
     // The system prompt: `options.mode` 'ask' explains, anything else builds.
     // The flow context is the same either way. `settings` may be passed in to
     // save a second read. See docs/{en,jp}/vibe-schema.md.
@@ -509,10 +583,8 @@ function createLLMCore(RED) {
                 'sidebar is what lets you answer. Do not guess at a flow you cannot see.\n';
         }
 
-        return [
-            { role: 'system', content: system },
-            { role: 'user', content: String(userPrompt || '') }
-        ];
+        return [{ role: 'system', content: system }]
+            .concat(historyMessages(options && options.history, flowContext, userPrompt, options && options.historyDetail));
     }
 
     // ------------------------------------------------------------------ //

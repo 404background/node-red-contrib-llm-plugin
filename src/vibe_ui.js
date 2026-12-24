@@ -646,6 +646,9 @@
             return Object.keys(selectedFlowIds);
         }
 
+        // chat id -> its last turns, { prompt, reply, flow as sent }
+        let recentTurns = {};
+
         // --- Core generation flow ---
         // `promptOverride` is how Retry sends: the turn after it is the same as a typed one.
         function handleGenerate(promptOverride) {
@@ -698,6 +701,13 @@
             if (currentAbortController) currentAbortController.abort();
             currentAbortController = new AbortController();
 
+            // The turns before this one, for "put it back" and "that node". Kept
+            // in memory only: a chat reopened later starts without them.
+            let chatId = LLMPlugin.ChatManager.getCurrentChatId();
+            let turns = recentTurns[chatId] || (recentTurns[chatId] = []);
+            // Retry rewinds the turn it repeats, so that turn never happened.
+            if (typeof promptOverride === 'string' && turns.length && turns[turns.length - 1].prompt === prompt) turns.pop();
+
             // One endpoint for both modes; Agent also imports the reply (below).
             let fetchStart = Date.now();
             // Where the reply's new nodes go, now and on an Apply Again.
@@ -717,8 +727,8 @@
                     mode: mode,
                     // Groups the requests of one chat as one conversation in
                     // the server's traces (only used when tracing is on).
-                    chatId: (LLMPlugin.ChatManager && LLMPlugin.ChatManager.getCurrentChatId)
-                        ? LLMPlugin.ChatManager.getCurrentChatId() : undefined
+                    chatId: chatId,
+                    history: turns.slice(-3)
                 }),
                 signal: currentAbortController.signal
             })
@@ -736,6 +746,8 @@
             })
             .then(function(data) {
                 if (loadingMsg) loadingMsg.remove();
+                turns.push({ prompt: prompt, reply: String(data.response || ''), flow: currentFlow });
+                if (turns.length > 3) turns.shift();
                 let totalElapsed = (data.elapsed != null) ? data.elapsed : (Date.now() - fetchStart);
                 let msgEl = null;
                 let usedModel = (data && data.model) ? data.model : model;

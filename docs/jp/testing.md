@@ -164,3 +164,5 @@ npm run test:llm -- --url http://192.0.2.10:11434 --model gemma3:4b --only delet
    表すものだけである。`test/llm/llm-test-config.json`(ホスト名を含む)、
    `test/llm/results/`、スイートの一時領域 `.tmp-*`。テストは npm には公開されない
    (`package.json` の `files`)。
+
+`node test/llm/llm_conversations.test.js` は、2 往復の会話(「30 秒にして」のあと「元に戻して」)を実際のエンドポイントで試す。`LLM_TEST_HISTORY=none|text|diff` で、2 回目に付けるものを選ぶ: なし、前の文章だけ、文章とキャンバスの変更(プラグインが送るもの)。

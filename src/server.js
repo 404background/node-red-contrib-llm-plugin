@@ -320,7 +320,7 @@ function createLLMPluginServer(RED) {
     // the server chooses the prompt. Bounded like the node, and abandoned when the
     // sidebar goes away (Stop only closes the connection).
     RED.httpAdmin.post('/llm-plugin/generate', guard(PERM_WRITE), async function(req, res) {
-        const { model, prompt, currentFlow, activeWorkspaceId, mode, chatId } = req.body;
+        const { model, prompt, currentFlow, activeWorkspaceId, mode, chatId, history } = req.body;
         if (!model || !prompt) {
             return res.status(400).json({ error: 'Model and prompt are required' });
         }
@@ -349,8 +349,13 @@ function createLLMPluginServer(RED) {
         }
         const provider = settings.provider || 'ollama';
 
+        // Earlier turns of this chat. Only a few, capped lines of them reach the
+        // model (historyMessages), so an oversized or malformed list is ignored.
+        let turns = Array.isArray(history) ? history.slice(-3) : [];
+        if (JSON.stringify(turns).length > 3 * MAX_FLOW_CONTEXT_CHARS) turns = [];
+
         const enhancedMessages = buildMessages(prompt, currentFlow, activeWorkspaceId, settings,
-            { mode: (mode === 'ask') ? 'ask' : 'agent' });
+            { mode: (mode === 'ask') ? 'ask' : 'agent', history: turns });
         const genStart = Date.now();
         const abort = new AbortController();
         res.on('close', function() { if (!res.writableFinished) abort.abort(); });

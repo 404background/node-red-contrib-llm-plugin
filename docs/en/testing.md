@@ -168,3 +168,5 @@ the model was not installed, or the endpoint failed to serve the request.
    a run of it: `test/llm/llm-test-config.json` (it names hosts), `test/llm/results/`
    and the suites' `.tmp-*` storage. Tests are not published to npm (`files` in
    `package.json`).
+
+`node test/llm/llm_conversations.test.js` plays two-message chats ("make it 30 s", then "put it back") against an endpoint. `LLM_TEST_HISTORY=none|text|diff` chooses what the second request carries: nothing, the earlier text, or the text and what changed on the canvas (what the plugin sends).
