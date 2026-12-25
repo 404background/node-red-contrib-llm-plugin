@@ -479,6 +479,12 @@ function scenarioAnAliasListReadsAsTheMap() {
   ok(braces && JSON.stringify(braces.delete) === '["debug_log"]', 'a delete list in curly braces is still a list');
   const lifted = schema(JSON.stringify({ nodes: { comment_a: { props: { above: 'debug_l' } }, ui_x: { type: 'ui-x', props: { above: 'y' } } } }));
   ok(lifted && lifted.nodes.comment_a.above === 'debug_l' && lifted.nodes.ui_x.props.above === 'y', "a comment's `above` inside `props` is lifted out, another type's is its own");
+  // gemma-4-12B-it, on "delete a node inside a group box" and "delete two nodes at once".
+  const nested = schema(JSON.stringify({ delete: [{ nodes: ['debug_x'] }] }));
+  ok(nested && JSON.stringify(nested.delete) === '["debug_x"]', 'aliases under `nodes` inside the delete list are node deletes');
+  const nestedMixed = schema(JSON.stringify({ delete: [{ nodes: ['debug_x', 'debug_y'] }, { from: 'inject_t', to: 'debug_x' }] }));
+  ok(nestedMixed && JSON.stringify(nestedMixed.delete) === '["debug_x","debug_y"]' && nestedMixed.connections[0].remove.to === 'debug_x',
+    'and a connection beside them is still a connection delete');
   const half = schema(JSON.stringify({ delete: [{ from: 'debug_x' }, { from: 'inject_t', to: 'debug_x' }] }));
   ok(half && half.connections && half.connections.length === 1 && half.connections[0].remove.to === 'debug_x', 'a delete entry with no `to` does not spoil the one beside it');
 }

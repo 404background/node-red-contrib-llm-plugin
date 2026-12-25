@@ -568,11 +568,18 @@
             }
             let rm = out && !Array.isArray(out) && typeof out === 'object' ? out[key] : null;
             let rmList = Array.isArray(rm) ? rm : (rm ? [rm] : []);
+            // `delete: [{ nodes: ["debug_a"] }]`: the aliases, one level too deep.
+            rmList = rmList.reduce(function(list, r) {
+                let names = r && typeof r === 'object' && !Array.isArray(r) && Object.keys(r).length === 1 ? r.nodes : null;
+                let plain = Array.isArray(names) && names.every(function(n) { return typeof n === 'string'; });
+                return list.concat(plain ? names : [r]);
+            }, []);
             let edges = rmList.filter(function(r) { return isConnection(r) && !r.remove; });
             // `{ from }` with no `to` says nothing that can be deleted; the
             // entries beside it still do.
             rmList = rmList.filter(function(r) { return !(r && typeof r === 'object' && typeof r.from === 'string' && r.to === undefined); });
-            if (edges.length === 0 || edges.length + rmList.filter(function(r) { return typeof r === 'string'; }).length !== rmList.length) return;
+            let unwrapped = Array.isArray(rm) && rm.some(function(r) { return r && typeof r === 'object' && Array.isArray(r.nodes); });
+            if ((edges.length === 0 && !unwrapped) || edges.length + rmList.filter(function(r) { return typeof r === 'string'; }).length !== rmList.length) return;
             out = Object.assign({}, out);
             let aliases = rmList.filter(function(r) { return typeof r === 'string'; });
             if (aliases.length) out[key] = aliases; else delete out[key];
