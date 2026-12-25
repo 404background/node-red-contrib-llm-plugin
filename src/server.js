@@ -412,7 +412,7 @@ function createLLMPluginServer(RED) {
             function(span) {
                 let schema = null;
                 try { schema = LLMJsonParser.extractVibeSchema(reply, FlowConverterCore); } catch (e) { schema = null; }
-                const nodes = schema && Array.isArray(schema.nodes) ? schema.nodes : [];
+                const nodes = Object.values((schema && schema.nodes) || {});
                 span.setAttributes({
                     'llm_plugin.schema_nodes': nodes.length,
                     'gen_ai.tool.call.result': JSON.stringify({ found: !!schema, nodes: nodes.length,

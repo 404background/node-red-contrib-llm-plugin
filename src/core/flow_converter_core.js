@@ -927,7 +927,10 @@
                 });
             } else if (Array.isArray(spec.props)) {
                 // Handle case where LLM generates Node-RED array 'props' (e.g. for inject nodes) directly
-                mergedProps.props = spec.props;
+                // A change or switch node keeps its rules in `rules`; a bare list is that list.
+                let ruled = /^(change|switch)$/i.test(String(spec.type || '')) && spec.props.length > 0 &&
+                    spec.props.every(function(r) { return r && typeof r === 'object' && typeof r.t === 'string'; });
+                mergedProps[ruled ? 'rules' : 'props'] = spec.props;
             }
             // `config` is the config-node flag; an object there is the node's
             // properties under the wrong key. `props` wins a clash.

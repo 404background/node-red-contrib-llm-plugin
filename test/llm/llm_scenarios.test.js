@@ -884,7 +884,7 @@ async function judge(sc, reply, agentName) {
   if (canvas.nodes.length || (canvas.junctions || []).length) P.UI.getFlowsByIds(ids, { includeCanvasExtras: true });
   const schema = T('extract_vibe_schema', 'Find the Vibe Schema JSON in the model reply', (s) => {
     const found = P.LLMJsonParser.extractVibeSchema(reply, P.FlowConverterCore);
-    const nodes = found && Array.isArray(found.nodes) ? found.nodes : [];
+    const nodes = Object.values((found && found.nodes) || {});
     s.setAttributes({ 'llm_plugin.schema_nodes': nodes.length,
       'gen_ai.tool.call.result': JSON.stringify({ found: !!found, nodes: nodes.length }) });
     if (!found && sc.mode !== 'ask' && !sc.allowNoSchema) tracing.fail(s, 'no_vibe_schema', 'no Vibe Schema in the reply');
@@ -896,8 +896,11 @@ async function judge(sc, reply, agentName) {
   if (schema) {
     const res = await T('import_flow', 'Convert the Vibe Schema to Node-RED nodes, lay them out and apply them to the canvas',
       async (s) => {
+        const shot = () => JSON.stringify(canvas.tabs.map((t) => mock.snapshot(t.id))), before = shot();
         const r = await P.Importer.importFlowFromMessage(reply, { mode: 'agent', allowedWorkspaceIds: ids });
-        s.setAttribute('gen_ai.tool.call.result', JSON.stringify({ ok: !!(r && r.ok), error: r && r.error ? String(r.error).slice(0, 200) : undefined }));
+        const changed = shot() !== before;
+        s.setAttribute('llm_plugin.canvas_changed', changed ? 'yes' : 'no');
+        s.setAttribute('gen_ai.tool.call.result', JSON.stringify({ ok: !!(r && r.ok), changed, error: r && r.error ? String(r.error).slice(0, 200) : undefined }));
         if (!r || !r.ok) tracing.fail(s, 'import_failed', String(r && r.error).slice(0, 200));
         return r;
       });

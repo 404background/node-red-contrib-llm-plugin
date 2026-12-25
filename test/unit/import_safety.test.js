@@ -403,7 +403,18 @@ async function scenarioInventedConfigDoesNotOverwrite() {
   ok(!snapshot('tab1').some((n) => n.type === 'mqtt-broker'), 'no broker lands on the canvas');
 }
 
+async function scenarioUnreadableListIsReported() {
+  console.log('\n(F) A node list that cannot be read is an error, not an empty success');
+  const { LLMPlugin, snapshot } = loadSandbox({ tabs: [{ id: 't1', type: 'tab', label: 'Flow 1' }], nodes: [], junctions: [], groups: [], configs: [], activeId: 't1' });
+  const go = (nodes) => LLMPlugin.Importer.importFlowFromMessage(fence({ nodes, connections: [] }), { mode: 'agent', allowedWorkspaceIds: ['t1'] });
+  const bad = await go([{ type: 'debug', name: 'log' }, { type: 'debug', name: 'log' }]);
+  ok(bad && bad.ok === false && /cannot be read/.test(bad.error) && snapshot('t1').length === 0, 'two nodes with one name and no alias');
+  const good = await go([{ type: 'debug', name: 'a' }, { type: 'debug', name: 'b' }]);
+  ok(good && good.ok && snapshot('t1').length === 2, 'while names that tell them apart are placed');
+}
+
 async function run() {
+  await scenarioUnreadableListIsReported();
   await scenarioDeleteReachesItsOwnFlow();
   await scenarioNullAliasDeleteIsRoutedToo();
   await scenarioAmbiguousDeleteIsRefused();

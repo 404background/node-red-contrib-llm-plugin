@@ -287,6 +287,10 @@
             function() { return JSON.parse(repairJsonQuotes(text, 'close')); },
             function() { return JSON.parse(repairJsonQuotes(text, 'escape')); }
         ];
+        // A list in the wrong brackets: `"delete": { "debug_log" }`.
+        let relisted = text.replace(/(:\s*)\{((?:\s*"[^"\n]*"\s*,)*\s*"[^"\n]*"\s*,?\s*)\}/g,
+            function(all, colon, items) { return colon + '[' + items.replace(/,\s*$/, '') + ']'; });
+        if (relisted !== text) attempts.push(function() { return JSON.parse(relisted); });
         // The inside of an object with the braces left off: `"nodes": [ … ]`.
         if (/^\s*"[^"]+"\s*:/.test(text)) {
             let wrapped = '{' + text + '}';
@@ -379,6 +383,27 @@
             });
             return map;
         }
+        // A list whose entries have neither `alias` nor `id`: the connections
+        // call the nodes by `name`, so the name is the alias. Tabs in the list
+        // are definitions, not nodes. Two nodes with one name stay unread.
+        function readNamedList(schema) {
+            let list = schema.nodes.filter(function(n) {
+                return !(n && typeof n === 'object' && !isAliased(n) && String(n.type).toLowerCase() === 'tab');
+            });
+            let used = {};
+            let named = list.map(function(n) {
+                if (!n || typeof n !== 'object' || Array.isArray(n) || typeof n.type !== 'string') return null;
+                let key = isAliased(n) ? n.alias.trim() : (typeof n.id === 'string' && n.id.trim()) || (typeof n.name === 'string' && n.name.trim());
+                if (!key || used[key]) return null;
+                used[key] = true;
+                if (isAliased(n) || (typeof n.id === 'string' && n.id.trim())) return n;
+                let copy = Object.assign({}, n, { alias: key });
+                ['x', 'y', 'z', 'g'].forEach(function(k) { delete copy[k]; });
+                return copy;
+            });
+            if (!list.length || named.indexOf(null) !== -1) return schema;
+            return Object.assign({}, schema, { nodes: named });
+        }
         // One schema per sequence, listed: read as one schema.
         if (Array.isArray(parsed) && parsed.length > 0 && parsed.every(function(x) {
             return !!x && typeof x === 'object' && !Array.isArray(x) && (x.nodes || x.connections) && !x.id;
@@ -396,6 +421,7 @@
             return { nodes: toMap(parsed.filter(isAliased)), connections: parsed.filter(function(x) { return !isAliased(x); }) };
         }
         let out = parsed;
+        if (out && Array.isArray(out.nodes)) out = readNamedList(out);
         // `nodes` listed the way an export lists them, keyed by `id` (the
         // connections name the same ids): the id is the alias, the canvas
         // fields go, and `wires` are connections.
@@ -424,17 +450,17 @@
             out = Object.assign({}, out);
             out.nodes = toMap(out.nodes);
         }
-        // `connections: { "delete": { from, to } }` — a connection delete (or a
-        // list of them) written as an object rather than as a list entry.
+        // `connections: { "delete": { from, to }, "add": [...] }` — sorted by
+        // what to do with them rather than listed: each a connection or a list.
         if (out && out.connections && typeof out.connections === 'object' && !Array.isArray(out.connections)) {
             let keys = Object.keys(out.connections);
             let dels = [];
-            let allDeletes = keys.length > 0 && keys.every(function(k) {
-                if (k !== 'delete' && k !== 'remove') return false;
+            let sorted = keys.length > 0 && keys.every(function(k) {
+                if (k !== 'delete' && k !== 'remove' && k !== 'add') return false;
                 let list = [].concat(out.connections[k]);
-                return list.every(function(r) { return isConnection(r) && !r.remove && dels.push({ remove: r }); });
+                return list.every(function(r) { return isConnection(r) && !r.remove && dels.push(k === 'add' ? r : { remove: r }); });
             });
-            if (allDeletes) {
+            if (sorted) {
                 out = (out === parsed) ? Object.assign({}, out) : out;
                 out.connections = dels;
             }
@@ -473,6 +499,15 @@
                     out = (out === parsed) ? Object.assign({}, out, { nodes: Object.assign({}, out.nodes) }) : out;
                     out.nodes[k] = null;
                 }
+                // `above` belongs beside `props`; a comment has no such property.
+                let p = spec && typeof spec === 'object' && spec.props;
+                if (p && typeof p.above === 'string' && spec.above === undefined &&
+                    (spec.type === 'comment' || (!spec.type && /^comment(_|$)/.test(k)))) {
+                    out = (out === parsed) ? Object.assign({}, out, { nodes: Object.assign({}, out.nodes) }) : out;
+                    let rest = Object.assign({}, p);
+                    delete rest.above;
+                    out.nodes[k] = Object.assign({}, spec, { above: p.above, props: rest });
+                }
             });
         }
         // A connection delete written at the top level (`delete: { from, to }`)
@@ -491,6 +526,9 @@
             let rm = out && !Array.isArray(out) && typeof out === 'object' ? out[key] : null;
             let rmList = Array.isArray(rm) ? rm : (rm ? [rm] : []);
             let edges = rmList.filter(function(r) { return isConnection(r) && !r.remove; });
+            // `{ from }` with no `to` says nothing that can be deleted; the
+            // entries beside it still do.
+            rmList = rmList.filter(function(r) { return !(r && typeof r === 'object' && typeof r.from === 'string' && r.to === undefined); });
             if (edges.length === 0 || edges.length + rmList.filter(function(r) { return typeof r === 'string'; }).length !== rmList.length) return;
             out = Object.assign({}, out);
             let aliases = rmList.filter(function(r) { return typeof r === 'string'; });
@@ -524,8 +562,16 @@
         return out;
     }
 
-    // A connection endpoint written as a declared node's `name` means that node,
-    // when exactly one declared node has it and no alias is spelled that way.
+    // The alias the context would give a node: `Temp Debug` of type debug is
+    // `debug_temp_debug`.
+    function spokenAlias(type, name) {
+        let said = normalizeToken(name);
+        return said ? normalizeToken(String(type || '') + ' ' + name) : name;
+    }
+
+    // A connection endpoint written as a declared node's `name` (or the alias
+    // made from it) means that node, when exactly one declared node has it and
+    // no alias is spelled that way.
     function resolveEndpointsByName(schema) {
         if (!schema || !schema.nodes || typeof schema.nodes !== 'object' || Array.isArray(schema.nodes) ||
             !Array.isArray(schema.connections)) return schema;
@@ -534,7 +580,9 @@
             let spec = schema.nodes[alias];
             let name = spec && typeof spec.name === 'string' ? spec.name.trim() : '';
             if (!name) return;
-            byName[name] = (byName[name] === undefined) ? alias : null;
+            [name, spokenAlias(spec.type, name)].forEach(function(n) {
+                byName[n] = (byName[n] === undefined || byName[n] === alias) ? alias : null;
+            });
         });
         function fix(token) {
             if (typeof token !== 'string' || schema.nodes[token] !== undefined) return token;

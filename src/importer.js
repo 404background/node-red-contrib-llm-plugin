@@ -2295,6 +2295,13 @@
                 severAcrossFlows(messageContent, ids);
                 let rawSchema = extractLastVibeSchema(messageContent);
                 if (rawSchema && Converter.isVibeSchema(rawSchema)) {
+                    // A list the parser could not turn into the map would import
+                    // as nothing and still report success.
+                    if (Array.isArray(rawSchema.nodes) && rawSchema.nodes.length > 0) {
+                        let unread = 'The reply lists its nodes in a form that cannot be read, so nothing was changed. Press Retry to ask again.';
+                        Common.notice(unread, 'warning');
+                        return { ok: false, error: unread };
+                    }
                     let subs = planByWorkspace(rawSchema, ids, allowedSet);
                     let wsIds = Object.keys(subs);
                     if (wsIds.length > 1) return await dispatchToWorkspaces(subs, options);

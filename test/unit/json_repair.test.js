@@ -424,6 +424,28 @@ function scenarioAnAliasListReadsAsTheMap() {
 
   const raw = [{ id: 'a', type: 'inject', z: 't', wires: [['b']] }, { id: 'b', type: 'debug', z: 't', wires: [] }];
   ok(schema(JSON.stringify(raw)) === null, 'a raw Node-RED array is not mistaken for one');
+
+  const nameless = schema(JSON.stringify({ nodes: [{ type: 'tab', id: 'tab_main', name: 'Main' }, { type: 'inject', name: 'tick', x: 160, y: 100 }, { type: 'debug', name: 'log' }],
+    connections: [{ from: 'tick', to: 'log' }] }));
+  ok(nameless && nameless.nodes.tick && nameless.nodes.tick.type === 'inject' && nameless.nodes.log && Object.keys(nameless.nodes).length === 2 && nameless.nodes.tick.x === undefined,
+    'a node list that only has names is keyed by them, and a tab in it is no node');
+  const withTab = schema(JSON.stringify({ nodes: [{ type: 'tab', id: 'tab_main', name: 'Main' }, { alias: 'inject_t', type: 'inject' }, { alias: 'debug_l', type: 'debug' }], connections: [] }));
+  ok(withTab && withTab.nodes.inject_t && withTab.nodes.debug_l && !Array.isArray(withTab.nodes), 'a tab without an alias does not spoil an alias list');
+  const twice = schema(JSON.stringify({ nodes: [{ type: 'debug', name: 'log' }, { type: 'debug', name: 'log' }], connections: [] }));
+  ok(twice && Array.isArray(twice.nodes), 'two nodes with one name are not guessed apart');
+  const sortedConns = schema(JSON.stringify({ nodes: { function_u: { type: 'function' } },
+    connections: { delete: [{ from: 'inject_t', to: 'debug_l' }], add: [{ from: 'inject_t', to: 'function_u' }, { from: 'function_u', to: 'debug_l' }] } }));
+  ok(sortedConns && sortedConns.connections.length === 3 && sortedConns.connections[0].remove.to === 'debug_l' && sortedConns.connections[1].to === 'function_u',
+    'connections sorted into `delete` and `add` read as the list');
+  const spoken = schema(JSON.stringify({ nodes: [{ type: 'inject', name: 'Temp Inject' }, { type: 'debug', name: 'Temp Debug' }],
+    connections: { inject_temp_inject: { to: 'debug_temp_debug' } } }));
+  ok(spoken && spoken.connections[0].from === 'Temp Inject' && spoken.connections[0].to === 'Temp Debug', 'an endpoint may be the alias made from type and name');
+  const braces = schema('{ "nodes": { "inject_t": { "props": { "repeat": "10" } } }, "delete": { "debug_log" } }');
+  ok(braces && JSON.stringify(braces.delete) === '["debug_log"]', 'a delete list in curly braces is still a list');
+  const lifted = schema(JSON.stringify({ nodes: { comment_a: { props: { above: 'debug_l' } }, ui_x: { type: 'ui-x', props: { above: 'y' } } } }));
+  ok(lifted && lifted.nodes.comment_a.above === 'debug_l' && lifted.nodes.ui_x.props.above === 'y', "a comment's `above` inside `props` is lifted out, another type's is its own");
+  const half = schema(JSON.stringify({ delete: [{ from: 'debug_x' }, { from: 'inject_t', to: 'debug_x' }] }));
+  ok(half && half.connections && half.connections.length === 1 && half.connections[0].remove.to === 'debug_x', 'a delete entry with no `to` does not spoil the one beside it');
 }
 
 scenarioParseJsonBlockReportsTheRepair();
