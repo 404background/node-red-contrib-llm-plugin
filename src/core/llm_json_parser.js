@@ -277,6 +277,27 @@
         return result.join('');
     }
 
+    // A `}` that would close the outermost object while `, "key"` follows it.
+    function dropEarlyClosers(text) {
+        let out = '';
+        let depth = 0;
+        let inString = false;
+        for (let i = 0; i < text.length; i++) {
+            let ch = text[i];
+            if (inString) {
+                if (ch === '\\') { out += ch + (text[i + 1] || ''); i++; continue; }
+                if (ch === '"') inString = false;
+            } else if (ch === '"') inString = true;
+            else if (ch === '{' || ch === '[') depth++;
+            else if (ch === '}' || ch === ']') {
+                if (ch === '}' && depth === 1 && /^\s*,\s*"[^"\n]*"\s*:/.test(text.slice(i + 1, i + 200))) continue;
+                depth--;
+            }
+            out += ch;
+        }
+        return out;
+    }
+
     // JSON.parse, then each repair in turn. Ordered from the least assumed to
     // the most: an unterminated string has two plausible readings and only the
     // one that parses is taken. Throws the last error when none does.
@@ -296,6 +317,12 @@
             let wrapped = '{' + text + '}';
             attempts.push(function() { return JSON.parse(wrapped); });
             attempts.push(function() { return JSON.parse(repairJsonQuotes(wrapped)); });
+        }
+        // One `}` too many closes the reply before `, "connections"`.
+        let reopened = dropEarlyClosers(text);
+        if (reopened !== text) {
+            attempts.push(function() { return JSON.parse(reopened); });
+            attempts.push(function() { return JSON.parse(repairJsonQuotes(reopened)); });
         }
         let lastError = null;
         for (let i = 0; i < attempts.length; i++) {
@@ -368,6 +395,11 @@
             let copy = Object.assign({}, c, { remove: c.delete });
             delete copy.delete;
             return copy;
+        }
+        // `connections: { from, to }` is one connection, not a map of sources.
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && isConnection(parsed.connections) &&
+            !Array.isArray(parsed.connections) && !parsed.connections.remove) {
+            parsed = Object.assign({}, parsed, { connections: [parsed.connections] });
         }
         if (Array.isArray(parsed)) parsed = parsed.map(readDelete);
         else if (parsed && typeof parsed === 'object' && Array.isArray(parsed.connections)) {
@@ -547,7 +579,158 @@
             out.connections = (Array.isArray(out.connections) ? out.connections : [])
                 .concat(edges.map(function(r) { return { remove: r }; }));
         });
-        return dropContradictoryDeletes(out);
+        return dropContradictoryDeletes(readNodeProps(collectStrayNodes(out)));
+    }
+
+    // Nodes declared beside `nodes` under a key of the model's own
+    // (`"add_comment": { alias, type }`, `"extras": [...]`, `"nodes_to_add":
+    // { alias: spec }`). One that `nodes` already declares is left alone.
+    let SCHEMA_KEYS = ['nodes', 'connections', 'delete', 'remove', 'removeNodes', 'deleted', 'reposition', 'relayout', 'reflow',
+        'layout', 'groups', 'group', 'flows', 'tabs', 'meta'];
+    function collectStrayNodes(out) {
+        if (!out || typeof out !== 'object' || Array.isArray(out) || (!out.nodes && !out.connections)) return out;
+        if (out.nodes && (typeof out.nodes !== 'object' || Array.isArray(out.nodes))) return out;
+        function isSpec(n) {
+            return !!n && typeof n === 'object' && !Array.isArray(n) && typeof n.type === 'string' && !!n.type.trim() && n.type !== 'tab';
+        }
+        let found = {};
+        Object.keys(out).forEach(function(key) {
+            let v = out[key];
+            // `"comments": [{ name, above }]` says the type in the key.
+            if (/^comments?$/.test(key) && v && typeof v === 'object') {
+                v = [].concat(v).map(function(n, i) {
+                    if (!n || typeof n !== 'object' || n.type !== undefined || typeof n.name !== 'string') return n;
+                    return Object.assign({ alias: 'comment_new' + (i ? '_' + (i + 1) : '') }, n, { type: 'comment' });
+                });
+            }
+            if (SCHEMA_KEYS.indexOf(key) !== -1 || !v || typeof v !== 'object') return;
+            let entries = Array.isArray(v) ? v.map(function(n) { return [null, n]; })
+                : (isSpec(v) ? [[key, v]] : Object.keys(v).map(function(k) { return [k, v[k]]; }));
+            if (!entries.length || !entries.every(function(e) { return isSpec(e[1]); })) return;
+            let named = entries.map(function(e) {
+                let own = [e[1].alias, e[1].id, e[0]].filter(function(a) { return typeof a === 'string' && a.trim(); })[0];
+                return own ? [own.trim(), e[1]] : null;
+            });
+            if (named.indexOf(null) !== -1) return;
+            named.forEach(function(e) {
+                let copy = Object.assign({}, e[1]);
+                ['alias', 'id', 'x', 'y', 'z', 'g'].forEach(function(k) { delete copy[k]; });
+                found[e[0]] = copy;
+            });
+        });
+        let fresh = Object.keys(found).filter(function(a) { return !out.nodes || out.nodes[a] === undefined; });
+        if (!fresh.length) return out;
+        out = Object.assign({}, out, { nodes: Object.assign({}, out.nodes) });
+        fresh.forEach(function(a) { out.nodes[a] = found[a]; });
+        return out;
+    }
+
+    // Properties whose meaning is plain though the spelling is not Node-RED's.
+    function readNodeProps(out) {
+        if (!out || typeof out !== 'object' || !out.nodes || typeof out.nodes !== 'object' || Array.isArray(out.nodes)) return out;
+        let nodes = null;
+        Object.keys(out.nodes).forEach(function(alias) {
+            let spec = out.nodes[alias];
+            if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return;
+            let inProps = !!spec.props && typeof spec.props === 'object' && !Array.isArray(spec.props);
+            let holder = Object.assign({}, inProps ? spec.props : spec);
+            let changed = false;
+            // `props: [{ name, value }]` is the same as `{ name: value }`.
+            if (!inProps && Array.isArray(spec.props) && spec.props.length > 0 && spec.props.every(function(p) {
+                return !!p && typeof p === 'object' && typeof p.name === 'string' && !!p.name && p.value !== undefined;
+            })) {
+                delete holder.props;
+                spec.props.forEach(function(p) { holder[p.name] = p.value; });
+                changed = true;
+            }
+            if (/^http[ _-]in$/.test(spec.type) && holder.url === undefined && typeof holder.path === 'string' && holder.path) {
+                holder.url = holder.path;
+                delete holder.path;
+                changed = true;
+            }
+            // A change node that names one property and its value has one rule.
+            if (spec.type === 'change' && holder.rules === undefined && holder.rule === undefined &&
+                typeof holder.property === 'string' && holder.property && typeof holder.value === 'string') {
+                holder.rules = [{ t: 'set', p: holder.property.replace(/^msg\./, ''), pt: 'msg', to: holder.value, tot: 'str' }];
+                delete holder.property;
+                delete holder.value;
+                changed = true;
+            }
+            // `rule: [...]` on a switch or change node is its `rules`.
+            if ((spec.type === 'switch' || spec.type === 'change') && Array.isArray(holder.rule) && holder.rules === undefined) {
+                holder.rules = holder.rule;
+                delete holder.rule;
+                changed = true;
+            }
+            if (spec.type === 'function') {
+                let from = [holder, spec].filter(function(h) { return typeof h.func === 'string'; })[0];
+                let body = from ? functionBody(from.func) : null;
+                if (body !== null) {
+                    holder.func = body;
+                    if (inProps && spec.func !== undefined) { spec = Object.assign({}, spec); delete spec.func; }
+                    changed = true;
+                }
+                // No `outputs`, but the code returns one entry per output.
+                let func = typeof holder.func === 'string' ? holder.func : (from ? from.func : '');
+                let n = returnedOutputs(func);
+                if (n > 1 && holder.outputs === undefined && spec.outputs === undefined) { holder.outputs = n; changed = true; }
+            }
+            if (!changed) return;
+            nodes = nodes || Object.assign({}, out.nodes);
+            nodes[alias] = inProps ? Object.assign({}, spec, { props: holder }) : holder;
+        });
+        return nodes ? Object.assign({}, out, { nodes: nodes }) : out;
+    }
+
+    // Where the bracket opened at `open` closes, strings and comments skipped,
+    // with the commas directly inside it. Null when it does not close.
+    function spanOf(src, open) {
+        let depth = 0;
+        let commas = [];
+        for (let i = open; i < src.length; i++) {
+            let ch = src[i];
+            if (ch === '"' || ch === "'" || ch === '`') {
+                for (i++; i < src.length && src[i] !== ch; i++) if (src[i] === '\\') i++;
+            } else if (ch === '/' && src[i + 1] === '/') {
+                while (i < src.length && src[i] !== '\n') i++;
+            } else if (ch === '/' && src[i + 1] === '*') {
+                i = src.indexOf('*/', i + 2);
+                if (i === -1) return null;
+                i++;
+            } else if (ch === '{' || ch === '[' || ch === '(') depth++;
+            else if (ch === '}' || ch === ']' || ch === ')') {
+                depth--;
+                if (depth === 0) return { end: i, commas: commas };
+            } else if (ch === ',' && depth === 1) commas.push(i);
+        }
+        return null;
+    }
+
+    // `function (msg) { … }` as the whole code of a function node only declares
+    // a function; the node runs its body. Null when the code is not that.
+    function functionBody(src) {
+        let m = /^\s*(?:async\s+)?function\s*[\w$]*\s*\(\s*(?:msg\s*(?:,[\s\w$,]*)?)?\)\s*\{/.exec(src);
+        if (!m) return null;
+        let open = m[0].length - 1;
+        let span = spanOf(src, open);
+        if (!span || /[^\s;]/.test(src.slice(span.end + 1))) return null;
+        return src.slice(open + 1, span.end).trim();
+    }
+
+    // The most entries any `return [a, b]` names; 0 without one.
+    function returnedOutputs(src) {
+        let most = 0;
+        let re = /\breturn\s*\[/g;
+        let m;
+        while ((m = re.exec(src)) !== null) {
+            let open = m.index + m[0].length - 1;
+            let span = spanOf(src, open);
+            if (!span) continue;
+            let last = span.commas.length ? span.commas[span.commas.length - 1] : open;
+            let n = span.commas.length + (src.slice(last + 1, span.end).trim() ? 1 : 0);
+            if (n > most) most = n;
+        }
+        return most;
     }
 
     // A reply that deletes a node and declares it in the same breath (small
@@ -584,8 +767,11 @@
     // made from it) means that node, when exactly one declared node has it and
     // no alias is spelled that way.
     function resolveEndpointsByName(schema) {
-        if (!schema || !schema.nodes || typeof schema.nodes !== 'object' || Array.isArray(schema.nodes) ||
-            !Array.isArray(schema.connections)) return schema;
+        if (!schema || !schema.nodes || typeof schema.nodes !== 'object' || Array.isArray(schema.nodes)) return schema;
+        if (!Array.isArray(schema.connections)) {
+            if (schema.connections !== undefined) return schema;
+            schema = Object.assign({}, schema, { connections: [] });
+        }
         let byName = {};
         Object.keys(schema.nodes).forEach(function(alias) {
             let spec = schema.nodes[alias];
@@ -599,6 +785,11 @@
             if (typeof token !== 'string' || schema.nodes[token] !== undefined) return token;
             return byName[token.trim()] || token;
         }
+        // So does the `above` of a comment.
+        Object.keys(schema.nodes).forEach(function(alias) {
+            let spec = schema.nodes[alias];
+            if (spec && typeof spec === 'object' && typeof spec.above === 'string') spec.above = fix(spec.above);
+        });
         schema.connections.forEach(function(c) {
             if (!c || typeof c !== 'object') return;
             let target = (c.remove && typeof c.remove === 'object') ? c.remove : c;
@@ -702,6 +893,12 @@
         let stripped = raw.replace(/```[\s\S]*?```/g, '').trim();
         let whole = parseVibeSchemaCandidate(stripped, cfg.isVibeSchema);
         if (whole) return whole;
+
+        // The whole reply is "`delete`: [aliases]" (or `reposition`), with no
+        // block around it.
+        let bare = /^[`"]*(delete|reposition)[`"]*\s*:\s*(\[[^\[\]{}]*\])\s*$/.exec(stripped);
+        let listed = bare && parseVibeSchemaCandidate('{"' + bare[1] + '":' + bare[2] + '}', cfg.isVibeSchema);
+        if (listed) return listed;
 
         let objectCandidates = collectBalancedJsonSnippets(stripped, '{', '}');
         for (let oi = objectCandidates.length - 1; oi >= 0; oi--) {

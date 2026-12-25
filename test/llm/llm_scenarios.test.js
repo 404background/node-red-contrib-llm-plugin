@@ -221,7 +221,7 @@ function writtenInJapanese(reply) {
   return ja > 0 && ja * 4 >= en;
 }
 
-const SCENARIOS = [
+const MAIN_SCENARIOS = [
   {
     name: 'build a flow from nothing (ja)', mode: 'agent',
     prompt: '1秒ごとに現在時刻を送り、debugノードに表示するフローを作ってください。',
@@ -814,6 +814,13 @@ const SCENARIOS = [
     },
   },
 ];
+
+// LLM_TEST_SET=holdout: other wordings on other flows, never used while tuning
+// the prompt or the parser. A change that helps only the main set shows here.
+const SCENARIOS = process.env.LLM_TEST_SET === 'holdout'
+  ? require('./holdout.js')({ n, TAB1, TAB2, byType, byId, kept, reached, sequences })
+  : MAIN_SCENARIOS;
+
 
 // ------------------------------------------------------------------ //
 //  Runner                                                             //

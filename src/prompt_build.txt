@@ -1,0 +1,1 @@
+- Add nodes: `{ "nodes": { "mqtt_in_door": { "type": "mqtt in", "name": "door", "props": { "topic": "home/door" } }, "debug_door": { "type": "debug", "name": "door" } }, "connections": [{ "from": "mqtt_in_door", "to": "debug_door" }] }`

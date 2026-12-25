@@ -12,6 +12,10 @@ const tracing = require('./tracing');
 // stand-in would keep generating flows while silently dropping the rules the
 // importer depends on. Failing to load is the honest answer.
 const SYSTEM_PROMPT_TEMPLATE = fs.readFileSync(path.join(__dirname, 'prompt_system.txt'), 'utf8');
+// Sent after the flow, right before the request: a small model copies back the
+// last long thing it read, and rules placed above the flow are forgotten.
+const EDIT_PROMPT_TEMPLATE = fs.readFileSync(path.join(__dirname, 'prompt_edit.txt'), 'utf8');
+const BUILD_PROMPT_TEMPLATE = fs.readFileSync(path.join(__dirname, 'prompt_build.txt'), 'utf8');
 // Ask reads the flow and explains it, and is told NOT to propose one: its own
 // prompt, since the schema rules are most of the other file.
 const ASK_PROMPT_TEMPLATE = fs.readFileSync(path.join(__dirname, 'prompt_ask.txt'), 'utf8');
@@ -574,6 +578,7 @@ function createLLMCore(RED) {
         if (flowContext) {
             const ctx = buildFlowContextDescription(flowContext, activeWorkspaceId);
             system += '\n' + ctx.header + '\n' + ctx.body + '\n';
+            if (!asking) system += '\n' + EDIT_PROMPT_TEMPLATE + BUILD_PROMPT_TEMPLATE;
         } else if (asking) {
             // The Ask prompt opens with "the flow below": with nothing
             // selected there is no flow below, and a model told to read one
@@ -581,6 +586,8 @@ function createLLMCore(RED) {
             system += '\nNO FLOW WAS SENT — the flow selector is empty, so there is ' +
                 'nothing below to read. Say that, and that selecting a flow in the ' +
                 'sidebar is what lets you answer. Do not guess at a flow you cannot see.\n';
+        } else {
+            system += '\nEXAMPLE (made-up aliases):\n' + BUILD_PROMPT_TEMPLATE;
         }
 
         return [{ role: 'system', content: system }]

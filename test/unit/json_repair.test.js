@@ -18,6 +18,8 @@ const P = sandbox.LLMJsonParser;
 const CFG = sandbox.FlowConverterCore;
 const fence = (body) => 'Here you go.\n\n```json\n' + body + '\n```\n';
 
+// The reply as written, with no fence around it.
+function rawSchema(text) { return P.extractVibeSchema(text, CFG); }
 function schema(body) {
   return P.extractVibeSchema(fence(body), CFG);
 }
@@ -443,6 +445,33 @@ function scenarioAnAliasListReadsAsTheMap() {
     'one map per source, listed under `from`, reads as the list');
   const pairs = schema(JSON.stringify({ nodes: { inject_b: { type: 'inject' }, debug_o: { type: 'debug' } }, connections: [['inject_b', 'debug_o']] }));
   ok(pairs && JSON.stringify(pairs.connections) === '[{"from":"inject_b","to":"debug_o"}]', 'a pair of aliases is a connection');
+  const single = schema(JSON.stringify({ connections: { from: 'inject_a', to: 'debug_b' } }));
+  ok(single && JSON.stringify(single.connections) === '[{"from":"inject_a","to":"debug_b"}]', 'one connection without the list is that connection');
+  const stray = schema(JSON.stringify({ nodes: { inject_a: { type: 'inject' } }, connections: [], add_comment: { alias: 'comment_a', type: 'comment', name: 'n', above: 'inject_a' },
+    extras: [{ id: 'comment_b', type: 'comment', name: 'm' }], nodes_to_add: { debug_h: { type: 'debug' }, inject_a: { type: 'debug' } }, meta: { debug_m: { type: 'debug' } } }));
+  ok(stray && Object.keys(stray.nodes).sort().join() === 'comment_a,comment_b,debug_h,inject_a' && stray.nodes.comment_a.above === 'inject_a' && stray.nodes.inject_a.type === 'inject',
+    'nodes declared beside `nodes` are read, and never replace one declared inside it');
+  const ruled = schema(JSON.stringify({ nodes: { switch_l: { type: 'switch', props: { rule: [{ t: 'gte', v: '10' }, { t: 'else' }] } } } }));
+  ok(ruled && ruled.nodes.switch_l.props.rules.length === 2, '`rule` on a switch is its `rules`');
+  const fn = (spec) => schema(JSON.stringify({ nodes: { function_f: Object.assign({ type: 'function' }, spec) } })).nodes.function_f;
+  ok(fn({ func: 'function (msg) {\n  const a = "}";\n  return [msg, null];\n}' }).func === 'const a = "}";\n  return [msg, null];', 'a function wrapped around the code is unwrapped');
+  ok(fn({ func: 'if (a) return [msg, null];\nreturn [null, msg];' }).outputs === 2, 'outputs left out are counted from the return');
+  ok(fn({ props: { func: 'return [[msg, msg]];' } }).props.outputs === undefined && fn({ props: { func: 'return [msg, null];', outputs: 1 } }).props.outputs === 1,
+    'several messages on one output, or a count that is given, stay');
+  ok(fn({ func: 'function f(msg) { return msg; }\nreturn f(msg);' }).func.indexOf('function f') === 0, 'a helper function is left as written');
+  const closed = schema('{ "nodes": { "inject_a": { "type": "inject" } } }, "connections": [ { "from": "inject_a", "to": "debug_b" } ] }');
+  ok(closed && closed.nodes.inject_a && closed.connections.length === 1, 'one closing brace too many does not end the reply early');
+  const bareDelete = rawSchema('`delete`: ["inject_a", "debug_b"]');
+  ok(bareDelete && bareDelete.delete.length === 2, 'a reply that is only a delete list is read');
+  const above = schema(JSON.stringify({ nodes: { comment_n: { type: 'comment', above: 'log' }, debug_l: { type: 'debug', name: 'log' } } }));
+  ok(above && above.nodes.comment_n.above === 'debug_l', 'a comment `above` a name sits above the node with that name');
+  const valued = schema(JSON.stringify({ nodes: { http_in_h: { type: 'http in', props: [{ name: 'path', value: '/h' }, { name: 'method', value: 'get' }] }, change_p: { type: 'change', props: { property: 'msg.payload', value: 'on' } } } }));
+  ok(valued && valued.nodes.http_in_h.url === '/h' && valued.nodes.http_in_h.method === 'get', 'props valued as name and value are props, and the path of an http in is its url');
+  ok(valued && valued.nodes.change_p.props.rules[0].p === 'payload' && valued.nodes.change_p.props.rules[0].to === 'on', 'a change node with one property and value sets it');
+  const noted = schema(JSON.stringify({ nodes: { inject_a: { type: 'inject' } }, connections: [], comments: [{ above: 'inject_a', name: 'every second' }] }));
+  ok(noted && noted.nodes.comment_new && noted.nodes.comment_new.type === 'comment' && noted.nodes.comment_new.above === 'inject_a', 'a `comments` list declares comment nodes');
+  ok((rawSchema('`reposition`: ["inject_a", "debug_b"]') || {}).reposition.length === 2, 'and so is a bare reposition list');
+  ok(!rawSchema('To remove them, write `delete`: ["inject_a"] in the block.'), 'but not one quoted in a sentence');
   const spoken = schema(JSON.stringify({ nodes: [{ type: 'inject', name: 'Temp Inject' }, { type: 'debug', name: 'Temp Debug' }],
     connections: { inject_temp_inject: { to: 'debug_temp_debug' } } }));
   ok(spoken && spoken.connections[0].from === 'Temp Inject' && spoken.connections[0].to === 'Temp Debug', 'an endpoint may be the alias made from type and name');

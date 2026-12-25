@@ -1,0 +1,5 @@
+HOW TO CHANGE THE FLOW ABOVE: list only what you add or change, under the aliases above. Copying the flow back does nothing. Examples with made-up aliases:
+- Rename (same alias, new `name`): `{ "nodes": { "debug_old": { "name": "new name" } } }`
+- Disable: `{ "nodes": { "mqtt_in_room": { "disabled": true } } }`
+- Add or move a comment: `{ "nodes": { "comment_note": { "type": "comment", "name": "note", "above": "function_sum" } } }`
+- Cut one connection: `{ "delete": [{ "from": "inject_a", "to": "debug_b" }] }`

@@ -12,6 +12,7 @@ NODES (`{ alias: { type, name?, flow?, config?, disabled?, props? } }`):
 - Config nodes (`config: true`): reuse only the ones provided; never invent one. If none fits, say so.
 - `disabled: true` stops a node without removing it; `false` re-enables.
 - Avoid JSONata. Set values with plain types (`str`, `num`, `msg`, ...); build text with a template, compute in a function. Use JSONata only when the user asks, with string literals in single quotes.
+- Inject: `props.repeat` is the interval in SECONDS, as text: `"60"` is every minute.
 - Change: `props.rules` like `[{ "t": "set", "p": "payload", "pt": "msg", "to": "done", "tot": "str" }]`.
 - Switch: `props.rules` like `[{ "t": "gte", "v": "10", "vt": "num" }, { "t": "else" }]`; rule N leaves from `fromPort: N`.
 - Template: `props.template` is the text; insert values with mustache: `"Time is {{payload}}"`, `{{payload.temp}}`.
