@@ -411,6 +411,13 @@ async function scenarioUnreadableListIsReported() {
   ok(bad && bad.ok === false && /cannot be read/.test(bad.error) && snapshot('t1').length === 0, 'two nodes with one name and no alias');
   const good = await go([{ type: 'debug', name: 'a' }, { type: 'debug', name: 'b' }]);
   ok(good && good.ok && snapshot('t1').length === 2, 'while names that tell them apart are placed');
+  const wires = (connections) => LLMPlugin.Importer.importFlowFromMessage(fence({ nodes: { inject_w: { type: 'inject', name: 'w' }, debug_w: { type: 'debug', name: 'v' } }, connections }), { mode: 'agent', allowedWorkspaceIds: ['t1'] });
+  for (const c of [{ links: [{ source: 'inject_w', target: 'debug_w' }] }, [{ source: 'inject_w', target: 'debug_w' }]]) {
+    const r = await wires(c);
+    ok(r && r.ok === false && /connections/.test(r.error) && snapshot('t1').length === 2, 'connections that cannot be read are an error, and no unwired node is left');
+  }
+  const wired = await wires([{ from: 'inject_w', to: 'debug_w' }]);
+  ok(wired && wired.ok && snapshot('t1').length === 4, 'while readable ones are placed');
 }
 
 async function run() {

@@ -2280,6 +2280,15 @@
         });
     }
 
+    // Connections were written, and not one of them can be read.
+    function connectionsUnread(conns) {
+        if (!conns || typeof conns !== 'object') return false;
+        if (!Array.isArray(conns)) return Object.keys(conns).length > 0;
+        return conns.length > 0 && !conns.some(function(c) {
+            return !!c && typeof c === 'object' && (!!c.remove || !!c.delete || (c.from !== undefined && c.to !== undefined));
+        });
+    }
+
     Importer.importFlowFromMessage = async function(messageContent, options) {
         options = options || {};
         if (!options._isSubImport) homeWorkspace = options.homeWorkspaceId || null;
@@ -2301,6 +2310,12 @@
                         let unread = 'The reply lists its nodes in a form that cannot be read, so nothing was changed. Press Retry to ask again.';
                         Common.notice(unread, 'warning');
                         return { ok: false, error: unread };
+                    }
+                    // Likewise connections: the nodes would land unwired.
+                    if (connectionsUnread(rawSchema.connections)) {
+                        let unwired = 'The reply lists its connections in a form that cannot be read, so nothing was changed. Press Retry to ask again.';
+                        Common.notice(unwired, 'warning');
+                        return { ok: false, error: unwired };
                     }
                     let subs = planByWorkspace(rawSchema, ids, allowedSet);
                     let wsIds = Object.keys(subs);

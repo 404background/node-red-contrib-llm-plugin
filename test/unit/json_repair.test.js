@@ -437,6 +437,12 @@ function scenarioAnAliasListReadsAsTheMap() {
     connections: { delete: [{ from: 'inject_t', to: 'debug_l' }], add: [{ from: 'inject_t', to: 'function_u' }, { from: 'function_u', to: 'debug_l' }] } }));
   ok(sortedConns && sortedConns.connections.length === 3 && sortedConns.connections[0].remove.to === 'debug_l' && sortedConns.connections[1].to === 'function_u',
     'connections sorted into `delete` and `add` read as the list');
+  const perSource = schema(JSON.stringify({ nodes: { inject_b: { type: 'inject' }, function_t: { type: 'function' }, debug_o: { type: 'debug' } },
+    connections: { from: [{ inject_b: { to: 'function_t' } }, { function_t: { to: 'debug_o' } }] } }));
+  ok(perSource && JSON.stringify(perSource.connections) === JSON.stringify([{ from: 'inject_b', to: 'function_t' }, { from: 'function_t', to: 'debug_o' }]),
+    'one map per source, listed under `from`, reads as the list');
+  const pairs = schema(JSON.stringify({ nodes: { inject_b: { type: 'inject' }, debug_o: { type: 'debug' } }, connections: [['inject_b', 'debug_o']] }));
+  ok(pairs && JSON.stringify(pairs.connections) === '[{"from":"inject_b","to":"debug_o"}]', 'a pair of aliases is a connection');
   const spoken = schema(JSON.stringify({ nodes: [{ type: 'inject', name: 'Temp Inject' }, { type: 'debug', name: 'Temp Debug' }],
     connections: { inject_temp_inject: { to: 'debug_temp_debug' } } }));
   ok(spoken && spoken.connections[0].from === 'Temp Inject' && spoken.connections[0].to === 'Temp Debug', 'an endpoint may be the alias made from type and name');

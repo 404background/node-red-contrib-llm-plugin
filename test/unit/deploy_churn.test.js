@@ -110,6 +110,8 @@ async function addingANodeRestartsNothingExisting() {
 
   const { res, applied } = await applyEdit(before, msg);
   ok(res && res.ok, 'the edit applied');
+  const audit = Object.values(applied).find((n) => n.type === 'debug' && n.name === 'audit');
+  ok(audit && applied.fn1.wires[0].includes(audit.id), 'and the new node is wired');
   // fn1 gains a wire, which diffNodes ignores; the other three are untouched
   // outright. All four must survive a Modified Nodes deploy without a restart.
   reportUntouched(before, applied, ['mq1', 'tick', 'dbg', 'fn1'], 'add');

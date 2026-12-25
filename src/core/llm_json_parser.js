@@ -371,7 +371,11 @@
         }
         if (Array.isArray(parsed)) parsed = parsed.map(readDelete);
         else if (parsed && typeof parsed === 'object' && Array.isArray(parsed.connections)) {
-            parsed = Object.assign({}, parsed, { connections: parsed.connections.map(readDelete) });
+            parsed = Object.assign({}, parsed, { connections: parsed.connections.map(function(c) {
+                // `["a", "b"]` is a pair: from, to.
+                if (Array.isArray(c) && c.length === 2 && typeof c[0] === 'string' && typeof c[1] === 'string') return { from: c[0], to: c[1] };
+                return readDelete(c);
+            }) });
         }
         function toMap(list) {
             let map = {};
@@ -467,10 +471,17 @@
         }
         // `connections: { "a": { "to": "b" } }` — keyed by the source node,
         // with a target, a list of targets, or `{ to, fromPort }` entries.
+        // `connections: { "from": [{ "a": { "to": "b" } }] }` is the same map,
+        // one source at a time.
         if (out && out.connections && typeof out.connections === 'object' && !Array.isArray(out.connections)) {
             let list = [];
-            let readable = Object.keys(out.connections).every(function(from) {
-                let entries = [].concat(out.connections[from]);
+            let maps = [out.connections];
+            if (Object.keys(out.connections).length === 1 && Array.isArray(out.connections.from) && out.connections.from.length > 0 &&
+                out.connections.from.every(function(m) { return !!m && typeof m === 'object' && !Array.isArray(m) && m.to === undefined && Object.keys(m).length > 0; })) {
+                maps = out.connections.from;
+            }
+            let readable = maps.every(function(map) { return Object.keys(map).every(function(from) {
+                let entries = [].concat(map[from]);
                 return entries.every(function(e) {
                     if (typeof e === 'string') { list.push({ from: from, to: e }); return true; }
                     if (!e || typeof e !== 'object') return false;
@@ -483,7 +494,7 @@
                     });
                     return true;
                 });
-            });
+            }); });
             if (readable) {
                 out = (out === parsed) ? Object.assign({}, out) : out;
                 out.connections = list;
