@@ -64,6 +64,7 @@ node: a minimal inject → venv → debug flow kept in the active tab.
 - **Two modes, two questions**: **Ask** is read-only — it is given your flow and asked to explain and diagnose it, so "why does this not fire?" comes back as "`inject_tick`'s `repeat` is empty" rather than as a flow to import. **Agent** is the one that builds, and applies what it builds.
 - **Node names are links**: in either mode, a node the reply mentions is clickable — it switches to that tab and reveals the node on the canvas (config nodes open their edit dialog).
 - **Chat history**: conversations are persisted on the server and can be loaded, deleted (several at once, or all), or continued across sessions.
+- **Follow-ups**: a request carries up to three earlier turns of the same chat and what changed on the canvas since then, so "put the interval back" can be answered. Start a new chat to send only the current flow.
 - **Checkpoint / Restore**: a snapshot of the flow is taken immediately before each import, and a per-message Restore button rewinds the workspace to that pre-edit state. It sits above the prompt it undoes, and **Apply Again** sits on the reply's schema block, so you can switch between the flow you had and the one the model proposed.
 - **Custom system prompt**: add persistent instructions (preferred node types, coding style, language) via Settings.
 - **Forgiving import**: the flow in a reply is found whether it is fenced or not and whatever prose surrounds it.
@@ -122,6 +123,16 @@ When sharing your Node-RED user directory (Git, backups, environment exports), k
 Every measure and the reasoning behind it:
 [architecture → Security measures](docs/en/architecture.md#security-measures)
 ([日本語](docs/jp/architecture.md#セキュリティ対策)).
+
+### Tracing with Sentry (optional)
+
+Off by default: nothing is sent unless you set it up. Install `@sentry/node` in
+your Node-RED user directory and start Node-RED with `SENTRY_DSN` set, and each
+request is recorded with
+[Sentry Agent Tracing](https://docs.sentry.io/product/agents/): the model
+call, tokens, and whether a flow was found in the reply. Prompts and replies are
+recorded too, and they contain your flow; set `LLM_PLUGIN_SENTRY_RECORD_IO=0` to
+leave them out.
 
 ## Notes
 
